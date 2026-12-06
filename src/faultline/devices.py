@@ -122,10 +122,10 @@ class MCBCurve(Curve):
         lo, hi = _MCB_MAGNETIC[self.curve]
         th = self.thermal(m)
         if m >= hi:
-            return Interval(self.inst_min_s, min(self.inst_max_s, th.t_max))
+            return Interval(self.inst_min_s, max(self.inst_min_s, min(self.inst_max_s, th.t_max)))
         if m >= lo:
             # The magnetic release may trip at once, or not at all (thermal then trips).
-            return Interval(self.inst_min_s, th.t_max)
+            return Interval(self.inst_min_s, max(self.inst_min_s, th.t_max))
         # Below the magnetic band the standard requires t >= 0.1 s.
         return Interval(max(th.t_min, 0.1), th.t_max)
 

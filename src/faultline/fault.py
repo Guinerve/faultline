@@ -144,6 +144,7 @@ class FaultResult:
     device_currents: dict[str, TerminalCurrent]
     source_currents: dict[str, SourceCurrent]
     iterations: int
+    voltage_phasors_pu: dict[str, tuple[complex, complex, complex]] = field(default_factory=dict)
     notes: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict:
@@ -537,11 +538,15 @@ class FaultSolver:
                 rated_a=inv.rated_a, limit_a=inv.lim_pu * k, demand_a=pm * k, saturated=inv.sat,
             )
         volts = {b: (abs(V1[k]), abs(V2[k]), abs(V0[k])) for b, k in self.idx.items()}
+        phasors = {}
+        for b, k in self.idx.items():
+            rot = cmath.exp(1j * (self.theta[b] - th0))
+            phasors[b] = (complex(V1[k] * rot), complex(V2[k] / rot), complex(V0[k]))
         return FaultResult(
             mode=self.mode, case=self.case.value, bus=bus, fault_type=ft.value,
             fault_current_a=f_seq.max_phase_a, fault=f_seq, voltages_pu=volts,
             branch_currents=branches, device_currents=devices, source_currents=sources,
-            iterations=iterations,
+            iterations=iterations, voltage_phasors_pu=phasors,
         )
 
 
