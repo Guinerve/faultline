@@ -137,6 +137,59 @@ The 6 failures are `source_survival`, severity `supply lost`, for 3ph, LL and LG
 * **Curves.** MCB thermal edges pass through the IEC 60898-1 conventional points (1.13 In, 1.45 In at 1 h, and 2.55 In at 1 s and at 60 or 120 s). Magnetic bands are B 3 to 5, C 5 to 10 and D 10 to 20 In. The fuse band passes through its gate currents. Every curve gives `t_min <= t_max`, and both edges are non-increasing in current over 5 A to 50 kA.
 * **Between the cases.** A synthetic MCB under an MCCB passes at both the min-case and max-case currents but overlaps at about 315 to 630 A. The checker reports it with case `between`.
 
+## 5. Meshed checker: textbook directional ring (schema 0.2)
+
+`tests/test_meshed.py` builds a single-source LV ring A-B-C-D-A (20 MVA grid at A, four 100 m cables) with the classic opposite time grading: clockwise 0.9, 0.5, 0.25, 0.1 s and counter-clockwise the same, with non-directional units at the source end and directional units elsewhere, each looking into its cable.
+
+* The solver splits the current to C equally between the two paths (symmetric ring) and the two halves sum to the fault current within 0.1 %.
+* Directions from the solver are as expected: for a fault at B, the unit at A on AB sees forward, the unit at B on AB sees reverse, and the unit at C on BC sees forward (the long way round).
+* **Known pass.** With directional units the ring passes in both the closed and the open mode (`passing_modes() == ["closed", "open_DA"]`).
+* **Known fail.** With the same times but no directional elements, the checker finds the textbook failures: for a fault at C, the 0.1 s unit at B on AB trips before QBC_C; for faults at B and D, QBC_C and QCD_C race each other. One unit set to the wrong direction gives exactly one failing pair (fault at D, QCD_C and QBC_C).
+* **Radial unchanged.** The Narara example run as schema 0.2 gives exactly the same counterexamples, fault count and rule-check count as under schema 0.1.
+
+## 6. Energy magazine against Oriti et al. 2023
+
+Source: G. Oriti, A. L. Julian, M. P. Storm, D. P. DeToma, N. Anglani, "Shipboard Control System Supported by Energy Storage Sizing to Meet the MIL-STD-1399 Limits for Pulsed Power Loads," IEEE Open J. Ind. Appl., vol. 4, pp. 279-290, 2023, doi:10.1109/OJIA.2023.3307414. Open access (CC BY 4.0). The full paper was read for this build.
+
+What was taken from it: the 15 s multistep pulse profile of its Table 1 (which reproduces the example in MIL-STD-1399-300 Part 1, 2018), the +-50 kW / centred 1 s deviation limit, the first-order low-pass control `alpha / (s + alpha)`, and the Fig. 8 trade-off curve (peak storage power and non-restored energy against alpha, read by eye). The data are in `faultline/naval/validation.py`; `oriti_comparison()` reproduces the numbers below.
+
+What the paper does not state, and what Faultline assumes: the DC/DC efficiency (0.95 assumed), the initial state (steady at 200 kW assumed), and the unit of alpha in Fig. 8 (rad/s assumed). The paper uses alpha = pi rad/s in its simulation and experiment. Its text gives pi rad/s as "21 Hz", which looks like an extraction error; pi rad/s is 0.5 Hz.
+
+| Quantity | Paper | Faultline | Note |
+|---|---|---|---|
+| Fig. 4: raw profile against +-50 kW | exceeds the band at the steps | max deviation 77.9 kW: exceeds | a step of size D deviates by D/2 from its centred average; the largest step is 156 kW |
+| Fig. 5: source power with alpha = pi rad/s | inside the band | max deviation 40.1 kW: inside | |
+| Fig. 6: peak storage power, alpha = pi rad/s | about 150 to 160 kW in magnitude at the 156 kW steps (read from the plot) | 155.5 kW discharge, 153.6 kW charge | Fig. 6 also shows a 200 kW start-up spike from a zero initial state, which we do not model |
+
+Fig. 8 (alpha 0.2 to 0.7, efficiency 0.95 assumed):
+
+| alpha | Paper peak (kW) | Model peak (kW) | Error | Paper NRE (Wh) | Model NRE (Wh) | Error |
+|---|---|---|---|---|---|---|
+| 0.2 | 196 | 181.5 | -7.4 % | 57 | 34.0 | **-40.4 %** |
+| 0.3 | 186 | 182.6 | -1.8 % | 36 | 31.2 | -13.3 % |
+| 0.4 | 176.5 | 179.7 | +1.8 % | 26.5 | 28.0 | +5.8 % |
+| 0.5 | 174.5 | 174.6 | +0.1 % | 23 | 24.8 | +8.0 % |
+| 0.6 | 172.5 | 168.7 | -2.2 % | 19 | 21.9 | +15.5 % |
+| 0.7 | 170 | 164.1 | -3.5 % | 16 | 19.5 | +21.7 % |
+
+Honest reading:
+
+* Peak storage power agrees within 7.4 % at every point, and within 3.5 % for alpha 0.3 to 0.7. Both fall as alpha rises, as in the paper.
+* Non-restored energy agrees in trend and within 22 % for alpha 0.3 to 0.7. At alpha 0.2 the model is 40 % low. The model's NRE is set mainly by the efficiency and by how far the filter lags at the end of the 15 s cycle, and the paper's efficiency and initial conditions are unknown. With efficiency 0.90 instead of 0.95 the peaks rise by about 5 % and the NRE by 40 to 65 %, so the comparison cannot pin down the efficiency.
+* Faultline's energy swing at alpha 0.7 is 80 Wh. The paper's usable capacity at that point is 58 Wh (its point P), with 16.9 F installed. We could not reconcile the two from the paper alone. Its text gives the installed capacitance but not the module voltage rating needed to turn it into energy, and its sizing applies a 10 % margin rule to the minimum state of charge that we do not reproduce.
+* The agreement is good enough to trust the controller model and the deviation check for sizing studies. It is not a validation of the supercapacitor bank design procedure, which Faultline does not reproduce (it sizes energy from the swing and a usable fraction instead).
+
+## 7. DC layer checks
+
+`tests/test_dc.py`:
+
+* **Capacitor discharge.** A bolted fault at the end of a 40 m cable (0.5 uH/m loop) from a 1000 V bus: once the 1 mF load-end capacitor has collapsed, the cable current rises at V/L = 50 A/us, within 5 %.
+* **Converter limit.** A voltage-regulating converter rated 500 A with a 1.5 pu limit feeds a 0.2 Ohm bus fault at exactly 750 A. The bus settles at (750 - 200) x 0.2 V, because the 100 kW constant-power load turns into a 200 A constant-current load below 0.5 pu.
+* **Steady state.** With no event the simulation holds the load-flow solution (ripple below 0.5 A).
+* **Stability guard.** A step longer than 2 sqrt(L C) for any branch is rejected.
+* **Device intervals.** SSCB detection-time and pickup tolerance edges, the "may trip but not sure" band, a directional SSCB ignoring reverse current, and fuse I2t melting and clearing times all match hand values to within one time step.
+* Known-pass and known-fail cases for every DC rule, listed in [naval.md](naval.md), section 5.
+
 ## Not yet validated
 
 * IEC 60909-4 or ETAP worked examples with motors, gensets or meshed networks.
@@ -144,3 +197,6 @@ The 6 failures are `source_survival`, severity `supply lost`, for 3ph, LL and LG
 * The CIGRE LV benchmark with its published protection settings.
 * A verdict-by-verdict comparison with APV's public sample network.
 * Inverter fault currents against measured or EMT waveforms.
+* The naval layer against a full ship model. The ESRDC four-zone MVDC model is the obvious target (see the owner notes).
+* The DC layer against EMT or hardware results (for example the FSU CAPS SSCB demonstrations).
+* The meshed checker against APV's ring examples or another tool's verdicts on a meshed network.

@@ -2,7 +2,9 @@
 
 Faultline checks LV protection coordination in every operating mode of an inverter-dominated or islanded microgrid. It solves the faults with current-limited inverter models, compares worst-case trip-time bands, and reports each failure as a counterexample with its currents, trip-time intervals, mode and setting group.
 
-Version 0.1. MIT licence. Python 3.11 or later.
+Version 0.2. MIT licence. Python 3.11 or later.
+
+Version 0.2 adds meshed (ring and zonal) modes with directional trip units, and a naval layer: generator-loss adequacy, MIL-STD-1399-300 pulse checks, energy-magazine sizing and a DC zone with solid-state breakers. See "Naval layer" below.
 
 ## What it does
 
@@ -81,14 +83,41 @@ Row 1 reads: in island mode with the grid group still active, a three-phase faul
 
 ## The model in brief
 
-The full schema is in [docs/model.md](docs/model.md) (schema version 0.1).
+The full schema is in [docs/model.md](docs/model.md) (schema version 0.2; 0.1 files load and give their 0.1 results).
 
 * **Branches**: cables with positive- and zero-sequence impedance, two-winding transformers with a vector group (the zero-sequence path and the phase shift follow it), and switches.
 * **Sources**: a grid equivalent (fault level, X/R), a synchronous genset (X''d), and inverters. An inverter is grid-forming or grid-following, has a phase-current limit per mode, a negative-sequence policy (`suppressed`, `ieee2800` or `aemo`), no zero-sequence current, and an optional overload trip curve such as "844 A for 2 s, then shutdown".
 * **Devices**: generic gG fuses (gate-current bands), MCBs (IEC 60898-1 B, C and D bands), and MCCB or ACB electronic LSI(G) trip units with pickup and time tolerances and named setting groups. Every curve returns an interval `[t_min, t_max]`. All curves are generic, from public standards' device classes. None is a manufacturer's product curve.
-* **Modes**: which sources are in service, which switches are open, and which setting group is intended.
+* **Modes**: which sources are in service, which switches are open, and which setting group is intended. In schema 0.2 a mode may contain loops (rings, bus-ties, dual-fed load centres).
+* **Directional units** (schema 0.2): a trip unit with `directional: forward` trips only when fault current flows from its bus into its branch. The direction comes from the solver's currents.
 
 The fault solver is a phasor-domain sequence-network solver. Inverters are voltage-dependent current sources. A fixed-point iteration finds the operating point where each limited inverter carries exactly its limit, and the solver raises an error if it does not converge.
+
+## Naval layer (v0.2 and v0.3)
+
+`uv run faultline naval examples/naval_type26_proxy.yaml` runs a Type 26-like plant built only from public figures and labelled assumptions. It is not the Type 26 or the Hunter class, and it uses no program data. The public figures are one 36 MW MT30 and four diesel generators of up to 3 MW (Royal Navy, December 2025). Everything else is an assumption, and every generator and load in the file carries a `basis` label. On the real ship the MT30 drives the shafts mechanically. The `ifep_` line-ups add a hypothetical alternator to it. Full details: [docs/naval.md](docs/naval.md).
+
+**Generator loss (N-1, N-2).** Each line-up is checked for the steady state (is vital load supplied after shedding?) and for the load step on the surviving sets before slow sheds act. Results on the assumed 10.5 MW cruise load list:
+
+| Line-up | N-1 | N-2 |
+|---|---|---|
+| 4 diesels, electric cruise | pass (sheds 1.6 MW of lower-priority load) | pass |
+| 2 diesels, economy cruise | blackout risk: 1725 kW step on one 3 MW set (acceptance 1050 kW) | fail |
+| 3 diesels, MT30 on the shafts | pass | blackout risk |
+| gas turbine alternator + 1 diesel | blackout risk: losing the GT leaves 5100 kW on one 3 MW set | fail |
+| gas turbine alternator + 2 diesels | pass (propulsion limited to 3 MW) | fail |
+
+This is the Type 45 lesson: enough total power, but not enough redundant power in fuel-economy line-ups.
+
+**MIL-STD-1399-300 and the energy magazine.** A 100 kW-class laser (333 kW electrical at an assumed 0.3 wall-plug efficiency, 5 shots of 5 s) on an assumed 1000 kVA supply breaks the +-50 kW pulsed-power deviation limit (156 kW) and the 30 %/s ramp limit (313 kVA/s against 300). With an energy magazine that low-pass filters the AC-side power (the Oriti et al. 2023 control), the smallest compliant time constant is 0.64 s. That needs 362 kW of storage but only 82 Wh of energy swing: about 120 Wh of supercapacitor, or 36 kWh of 10C battery because the battery is sized by power. A 50 kW-class laser needs tau 0.19 s, 168 kW and 11 Wh. Two limits could not be confirmed from a primary source and are labelled in every report: the 300B ramp and pulse-window limits were not re-read, and the 1 s ramp averaging window is an assumption.
+
+**Validation against Oriti et al. 2023** (open access, read in full): on the paper's 15 s profile, Faultline reproduces the deviation check (raw profile 77.9 kW, outside the band; filtered with alpha = pi rad/s, 40.1 kW, inside) and the paper's peak storage power within 7.4 % for alpha 0.2 to 0.7. Non-restored energy agrees within 22 % for alpha 0.3 to 0.7 but is 40 % low at alpha 0.2. The paper does not state its converter efficiency or initial state, so this is a partial validation. See [docs/validation.md](docs/validation.md), section 6.
+
+**AC protection on a zonal bus.** The scenario's 6.6 kV network has port and starboard switchboards with a bus-tie and two load centres fed from both. It passes in the meshed 4-diesel mode and the radial split mode. It fails once in the hypothetical GT mode: with one diesel on the starboard side, the backfeed through a load centre (192 A) is below the sure pickup of its directional breaker, so the diesel's breaker may trip first. The verdict is conservative, because sequential tripping is not modelled.
+
+**DC zone and the coupling study.** A 1000 V laser zone with a smoothing front end, a storage converter, SSCBs and a fuse. Faultline finds that the 63 A fuse below the auxiliary SSCB is not selective (the fuse needs up to 84 us for a bolted fault, and the SSCB can trip from 72 us). The laser pulse cannot trip any device with 10 % margin, and no fault looks like a pulse. The coupling table shows the joint protection and storage-control trade-off. Raising the magazine's time constant from 0 to 1 s cuts the front end's current rise during a pulse from 77 A/ms to 0.3 A/ms and makes the AC side compliant. It also moves the whole pulse (about 405 A) onto the storage converter's breaker, whose pickup must stay below what that converter can feed into a fault (757 A). A power-scheduled front end does not respond to a DC bus fault at any time constant, so DC-side devices must clear it.
+
+The naval layer is a screening tool: phasor AC, average-value DC, no EMT, public proxies only, and not a class-society approval.
 
 ## Validation
 
@@ -113,8 +142,8 @@ The distributor result holds for all 15 tested combinations of the assumed MCCB 
 
 * **Phasor domain, steady state.** Inverter fault current often takes 40 to 80 ms to settle (AEMO 2025), and the first cycles can be distorted. Faultline does not model this window. Instantaneous elements act inside it, so treat verdicts that rest on instantaneous trips near an inverter's limit with care.
 * **Generic curves.** Bands come from standards' device classes and are wider than a specific product's curve. A pass with generic bands is strong. A fail may disappear with maker data. Energy-based (I^2 t) selectivity is not modelled, so overlaps below 0.1 s are `unproven`, not failed.
-* **Not a protection study.** Faultline is a screening and verification aid. It does not replace a protection study signed by a qualified engineer.
-* **Scope of v0.1.** The checker needs radial modes (the solver handles loops). There are no directional, distance, differential, zone-selective interlocking, undervoltage or loss-of-mains elements. There is no pre-fault load flow, no IEC 60909 K_T or K_G correction, and no motor contribution. Setting groups switch system-wide. Exhaustiveness means enumeration of modes, groups, buses, fault types and two current cases, plus sampled currents between them. It is not a proof over continuous fault impedance.
+* **Not a protection study.** Faultline is a screening and verification aid. It does not replace a protection study signed by a qualified engineer, or a class-society approval.
+* **Scope.** Meshed modes need schema 0.2. Directions come from an ideal projection on the fault current, not a relay polarisation model, and sequential tripping in rings is not modelled. There are no distance, differential, zone-selective interlocking, undervoltage or loss-of-mains elements. There is no pre-fault load flow, no IEC 60909 K_T or K_G correction, and no motor contribution. Setting groups switch system-wide. Exhaustiveness means enumeration of modes, groups, buses, fault types and two current cases, plus sampled currents between them. It is not a proof over continuous fault impedance.
 * **Inverter models are simplified.** A grid-following unit's PLL holds its pre-fault angle. In an island with one inverter and a `suppressed` or `aemo` negative-sequence policy, unbalanced faults solve to near-zero current. Read that as "may be undetectable", not as a measured value.
 
 ## Prior art

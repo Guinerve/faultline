@@ -1,4 +1,4 @@
-# Faultline network model, schema version 0.1
+# Faultline network model, schema version 0.2
 
 This document defines the input format and the Python objects of `faultline.model`. Later tools import this model, so changes follow the rules in "Stability" at the end.
 
@@ -6,7 +6,7 @@ A network file is YAML or JSON. Its top level has these keys:
 
 | Key | Type | Required | Meaning |
 |---|---|---|---|
-| `schema_version` | string | yes | Must be `"0.1"`. Faultline rejects other values. |
+| `schema_version` | string | yes | `"0.2"` or `"0.1"`. Faultline rejects other values. See "Schema history". |
 | `name` | string | yes | Network name, used in reports. |
 | `description` | string | no | Free text. |
 | `frequency_hz` | number | no | Default 50. Not used by the v0.1 solver. |
@@ -188,6 +188,7 @@ The thermal band runs from the conventional non-tripping current (1.13 In, no tr
 | `settings` | | Map of setting-group name to settings (below). At least one group. |
 | `default_group` | first group | Group used when the system-wide active group is not defined on this unit. |
 | `tolerances` | see below | Pickup and time tolerances. |
+| `directional` | `null` | Schema 0.2. `forward`: the unit trips only when fault current flows from its bus into its branch. `reverse`: only when fault current flows out of the branch into its bus. `null`: non-directional. |
 
 Settings of one group:
 
@@ -223,7 +224,7 @@ Below the low edge of a pickup band an element cannot trip. Inside the band it m
 | `setting_group` | none | The setting group intended to be active in this mode. |
 | `description` | `""` | Free text. |
 
-Setting groups are system-wide in v0.1. When group `g` is active, every trip unit that defines `g` uses it, and every other unit uses its default group. The checker runs every mode with every group name found in the network, not only the intended one. A failure that occurs only with a group other than the intended one is a "mismatch" failure.
+Setting groups are system-wide (v0.1 and v0.2). When group `g` is active, every trip unit that defines `g` uses it, and every other unit uses its default group. The checker runs every mode with every group name found in the network, not only the intended one. A failure that occurs only with a group other than the intended one is a "mismatch" failure.
 
 ## Study
 
@@ -239,6 +240,30 @@ Setting groups are system-wide in v0.1. When group `g` is active, every trip uni
 | `survival_margin_s` | 0.05 | Required gap between isolation and inverter shutdown. |
 | `max_clearing_time_s` | 5.0 | Sensitivity limit at the min-case current. |
 | `min_current_a` | 1.0 | Currents below this count as zero. |
+| `direction_margin_deg` | 10 | Schema 0.2. A directional unit decides only when the angle between its current and the fault current is more than this far from 90 degrees. Otherwise its direction is `unknown`: it may trip but is not sure to. |
+
+## Meshed modes and directional units (schema 0.2)
+
+A schema 0.2 network may have closed loops in a mode: a ring, a zonal bus with a bus-tie, or a load centre fed from two switchboards. The fault solver always handled loops. In v0.2 the checker handles them too.
+
+* **Direction.** For each fault the checker projects a device's three phase currents onto the fault current. Positive means fault current flows from the device's bus into its branch (`forward`). This is an ideal polarising quantity. It does not model a relay's voltage polarisation, memory or characteristic angle.
+* **Fault paths.** Each branch that carries at least `min_current_a` gets the direction in which fault current flows through it. A fault path is a simple path from a source bus to the faulted bus along those directions. A fault fed from both sides of a ring has at least two paths. A directional unit that is blocked by its direction is dropped from the path.
+* **Pairs.** On each path, each device is compared with the fastest sure-clearing device nearer the fault on the same path. The rule is the v0.1 rule: `down.t_max + margin <= up.t_min`. A pair matters only if opening the upstream device leaves the source supplying fewer load buses than opening the downstream one, with the faulted bus removed. A trip that only removes a redundant feed (the load stays supplied from the other side) is not counted.
+* **Source survival.** An inverter is isolated from the fault only when all its paths are open.
+* **Not modelled.** Sequential tripping: the currents after the first device opens are not re-solved. In a ring this can make a verdict conservative (a far device that sees little current before the first trip may see enough after it).
+
+Radial modes keep the v0.1 code path exactly: one path per source from a topology search, and consecutive device pairs.
+
+## Naval scenarios and DC zones
+
+A naval scenario file (`kind: naval_scenario`, `schema_version: "0.2"`) wraps a plant, pulse loads, an optional AC network in this schema, and an optional DC zone. Its format and the DC zone format are in [naval.md](naval.md).
+
+## Schema history
+
+| Version | Change | Effect on 0.1 files |
+|---|---|---|
+| 0.1 | First release (Faultline 0.1.0). | |
+| 0.2 | Adds `TripUnit.directional` and `Study.direction_margin_deg`. A 0.2 network may have closed loops; the checker uses the meshed rules above. Adds the naval scenario and DC zone formats (separate files, see naval.md). | None. A 0.1 file loads and checks exactly as before. The checker still rejects a closed loop in a 0.1 file and says to set `schema_version: "0.2"`. A 0.1 file may not use `directional`. |
 
 ## Minimal example
 
@@ -284,6 +309,6 @@ passing_modes(net, include_mismatch=True)                # list of mode ids
 
 ## Stability
 
-* `schema_version` changes when a field is removed or renamed, or when a meaning changes. Faultline reads exactly one schema version.
+* `schema_version` changes when a field is removed or renamed, or when a meaning changes. A minor version (0.1 to 0.2) only adds fields or behaviour; Faultline 0.2 reads both 0.1 and 0.2 files and gives 0.1 files their 0.1 results.
 * New optional fields with defaults that keep old results unchanged may appear without a version change.
-* The names exported from `faultline`, `faultline.model`, `faultline.fault` and `faultline.check` are the public API. Other names are internal.
+* The names exported from `faultline`, `faultline.model`, `faultline.fault`, `faultline.check`, `faultline.naval` and `faultline.dc` are the public API. Other names are internal.
