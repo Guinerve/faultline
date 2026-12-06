@@ -1,0 +1,95 @@
+schema_version: "0.1"
+name: setting-group-mismatch
+description: >
+  A synthetic LV site with a grid supply, a 500 kVA grid-forming BESS, and a
+  feeder ACB (Q2) to a sub-distribution board. Q2 and the BESS breaker (QB)
+  have two setting groups: "grid" for grid-tied operation and "island" with
+  low short-time pickups for the 1.5 pu BESS fault current. The design is
+  selective in both modes when the intended group is active. Faultline sweeps
+  every (mode, active group) pair and flags the case where the island group
+  is not applied after islanding. All values are illustrative.
+
+study:
+  selectivity_margin_s: 0.05
+  survival_margin_s: 0.05
+  max_clearing_time_s: 5.0
+
+buses:
+  - {id: HV, kv: 11.0, fault_study: false, has_load: false}
+  - {id: TX_LV, kv: 0.415, fault_study: false, has_load: false}
+  - {id: MSB, kv: 0.415}
+  - {id: BESS_BUS, kv: 0.415, fault_study: false, has_load: false}
+  - {id: SDB, kv: 0.415}
+  - {id: DB, kv: 0.415}
+
+branches:
+  - {kind: transformer, id: TX1, from: HV, to: TX_LV, sn_kva: 1500, uk_pct: 6.0, x_r: 7.0,
+     vector_group: Dyn11}
+  - {kind: switch, id: Q1_SW, from: TX_LV, to: MSB}
+  - {kind: switch, id: QB_SW, from: BESS_BUS, to: MSB}
+  - {kind: cable, id: C_SDB, from: MSB, to: SDB, length_m: 60, parallel: 2,
+     r1_ohm_per_km: 0.0754, x1_ohm_per_km: 0.071, r0_ohm_per_km: 0.302, x0_ohm_per_km: 0.284}
+  - {kind: cable, id: C_DB, from: SDB, to: DB, length_m: 40,
+     r1_ohm_per_km: 0.268, x1_ohm_per_km: 0.075, r0_ohm_per_km: 1.07, x0_ohm_per_km: 0.30}
+
+sources:
+  - {kind: grid, id: GRID, bus: HV, sk_mva: 250, sk_min_mva: 150, x_r: 10, z0_z1: null}
+  - kind: inverter
+    id: BESS
+    bus: BESS_BUS
+    control: grid_forming
+    sn_kva: 500
+    current_limit_pu: 1.5
+    virtual_impedance_pu: [0.0, 0.1]
+    negative_sequence: {policy: ieee2800, gain: 2.0}
+    overload_trip:
+      points: [[1.1, 600], [1.3, 60], [1.5, 1.0]]
+
+grounding:
+  - {id: ZIGZAG, bus: MSB, r0_ohm: 0.0, x0_ohm: 0.05, description: neutral earthing transformer}
+
+devices:
+  - kind: acb
+    id: Q1
+    branch: Q1_SW
+    end: to
+    in_a: 2500
+    settings:
+      grid: {ir_a: 2100, tr_s: 15, isd_x: 4, tsd_s: 0.5}
+  - kind: acb
+    id: QB
+    branch: QB_SW
+    end: to
+    in_a: 1000
+    default_group: grid
+    settings:
+      grid: {ir_a: 800, tr_s: 12, isd_x: 3, tsd_s: 0.4}
+      island: {ir_a: 800, tr_s: 12, isd_x: 1.1, tsd_s: 0.4}
+  - kind: acb
+    id: Q2
+    branch: C_SDB
+    end: from
+    in_a: 1250
+    default_group: grid
+    settings:
+      grid: {ir_a: 630, tr_s: 10, isd_x: 8, tsd_s: 0.25}
+      island: {ir_a: 630, tr_s: 10, isd_x: 1.5, tsd_s: 0.2}
+  - kind: mccb
+    id: Q3
+    branch: C_DB
+    end: from
+    in_a: 250
+    settings:
+      grid: {ir_a: 200, tr_s: 5, isd_x: 6, tsd_s: 0.1, ii_x: 3}
+
+modes:
+  - id: grid
+    sources: [GRID, BESS]
+    setting_group: grid
+  - id: island
+    sources: [BESS]
+    open: [Q1_SW]
+    setting_group: island
+
+assumptions:
+  - Synthetic example. All ratings, settings and the BESS overload curve are illustrative.

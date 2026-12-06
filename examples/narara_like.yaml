@@ -1,0 +1,136 @@
+schema_version: "0.1"
+name: narara-like-lv-microgrid
+description: >
+  A Narara-like LV microgrid reconstructed from the public CIGRE case study
+  (R. Brown, "A Case Study of Protection of an LV Microgrid", CIGRE Science &
+  Engineering No. 39, Dec 2025). One 330 A feeder is modelled with three
+  pillars and two houses. Device types, ratings, the BESS capability and the
+  published fault levels come from the paper. Everything else is assumed and
+  listed under `assumptions`. This is not the real site's protection study.
+
+study:
+  c_max: 1.10
+  c_min: 0.95
+  cable_r_factor_min: 1.24
+  selectivity_margin_s: 0.05
+  survival_margin_s: 0.05
+  max_clearing_time_s: 5.0
+
+buses:
+  - {id: HV, kv: 11.0, fault_study: false, has_load: false, description: 11 kV supply point}
+  - {id: TX_LV, kv: 0.415, has_load: false, fault_study: false, description: transformer LV terminals}
+  - {id: MSB, kv: 0.415, description: LV main switchboard}
+  - {id: BESS_INV, kv: 0.415, has_load: false, fault_study: false, description: inverter terminals (415 V base)}
+  - {id: BESS_T, kv: 0.415, has_load: false, fault_study: false, description: BESS transformer 400 V side}
+  - {id: BESS_CB, kv: 0.415, has_load: false, fault_study: false, description: between QA101 and CB8}
+  - {id: NP01, kv: 0.415, description: first pillar}
+  - {id: NP_MID, kv: 0.415, description: middle pillar}
+  - {id: NP_FAR, kv: 0.415, description: most distant pillar}
+  - {id: H1_MSB, kv: 0.415, description: house 1 meter board (after service fuse)}
+  - {id: H1_DB, kv: 0.415, description: house 1 circuits (after 63 A main MCB)}
+  - {id: H2_MSB, kv: 0.415, description: house 2 meter board (after service fuse)}
+  - {id: H2_DB, kv: 0.415, description: house 2 circuits (after 63 A main MCB)}
+
+branches:
+  - {kind: transformer, id: TX1, from: HV, to: TX_LV, sn_kva: 1000, uk_pct: 7.74, x_r: 6.0,
+     vector_group: Dyn11}
+  - {kind: switch, id: CB9_SW, from: TX_LV, to: MSB}
+  - {kind: transformer, id: TX_BESS, from: BESS_T, to: BESS_INV, sn_kva: 600, uk_pct: 4.0,
+     x_r: 5.0, vector_group: YNd1}
+  - {kind: switch, id: QA101_SW, from: BESS_T, to: BESS_CB}
+  - {kind: switch, id: CB8_SW, from: BESS_CB, to: MSB}
+  # 240 mm2 Al XLPE 4-core feeder
+  - {kind: cable, id: F1_A, from: MSB, to: NP01, length_m: 80,
+     r1_ohm_per_km: 0.125, x1_ohm_per_km: 0.071, r0_ohm_per_km: 0.500, x0_ohm_per_km: 0.284}
+  - {kind: cable, id: F1_B, from: NP01, to: NP_MID, length_m: 500,
+     r1_ohm_per_km: 0.125, x1_ohm_per_km: 0.071, r0_ohm_per_km: 0.500, x0_ohm_per_km: 0.284}
+  - {kind: cable, id: F1_C, from: NP_MID, to: NP_FAR, length_m: 580,
+     r1_ohm_per_km: 0.125, x1_ohm_per_km: 0.071, r0_ohm_per_km: 0.500, x0_ohm_per_km: 0.284}
+  # 16 mm2 Cu service cables
+  - {kind: cable, id: SVC1, from: NP01, to: H1_MSB, length_m: 30,
+     r1_ohm_per_km: 1.15, x1_ohm_per_km: 0.08, r0_ohm_per_km: 4.60, x0_ohm_per_km: 0.32}
+  - {kind: switch, id: H1_MAIN, from: H1_MSB, to: H1_DB}
+  - {kind: cable, id: SVC2, from: NP_FAR, to: H2_MSB, length_m: 30,
+     r1_ohm_per_km: 1.15, x1_ohm_per_km: 0.08, r0_ohm_per_km: 4.60, x0_ohm_per_km: 0.32}
+  - {kind: switch, id: H2_MAIN, from: H2_MSB, to: H2_DB}
+
+sources:
+  - kind: grid
+    id: GRID
+    bus: HV
+    sk_mva: 250
+    sk_min_mva: 150
+    x_r: 10
+    z0_z1: null
+  - kind: inverter
+    id: BESS
+    bus: BESS_INV
+    control: grid_forming
+    control_by_mode: {grid: grid_following}
+    rated_a: 422
+    current_limit_pu: 2.0
+    virtual_impedance_pu: [0.0, 0.01]
+    negative_sequence: {policy: ieee2800, gain: 2.0}
+    overload_trip:
+      points: [[1.15, 2400], [1.4, 300], [1.78, 20], [2.0, 2.0]]
+
+devices:
+  - kind: acb
+    id: CB9
+    branch: CB9_SW
+    end: to
+    in_a: 1600
+    settings:
+      grid: {ir_a: 1440, tr_s: 15, isd_x: 3.5, tsd_s: 0.4}
+  - kind: mccb
+    id: QA101
+    branch: QA101_SW
+    end: from
+    in_a: 1000
+    settings:
+      grid: {ir_a: 700, tr_s: 15, isd_x: 2.0, tsd_s: 0.1}
+  - kind: mccb
+    id: CB8
+    branch: CB8_SW
+    end: to
+    in_a: 800
+    settings:
+      grid: {ir_a: 800, tr_s: 12, isd_x: 5.0, tsd_s: 0.2, ii_x: 15}
+  - kind: mccb
+    id: F1
+    branch: F1_A
+    end: from
+    in_a: 400
+    settings:
+      grid: {ir_a: 330, tr_s: 3, isd_x: 4.0, tsd_s: 0.2, ii_x: 7.5}
+  - {kind: fuse, id: FU_H1, branch: SVC1, end: from, rating_a: 100}
+  - {kind: mcb, id: MCB_H1, branch: H1_MAIN, end: from, rating_a: 63, curve: C,
+     instantaneous_max_s: 0.01}
+  - {kind: fuse, id: FU_H2, branch: SVC2, end: from, rating_a: 100}
+  - {kind: mcb, id: MCB_H2, branch: H2_MAIN, end: from, rating_a: 63, curve: C,
+     instantaneous_max_s: 0.01}
+
+modes:
+  - id: grid
+    description: grid-tied, BESS grid-following
+    sources: [GRID, BESS]
+    setting_group: grid
+  - id: grid_bess_off
+    description: grid-tied, BESS out of service (the paper's fault-level basis)
+    sources: [GRID]
+    setting_group: grid
+  - id: island
+    description: CB9 open, BESS grid-forming
+    sources: [BESS]
+    open: [CB9_SW]
+    setting_group: grid
+
+assumptions:
+  - "From the paper: 1000 kVA 11/0.433 kV Dyn11 transformer; 18.7 kA three-phase at the MSB and 1.5 kA at the furthest pillar (grid-tied, BESS and PV neglected); 240 mm2 Al XLPE 4-core feeders; feeder MCCB long-time pickup 330 A; 100 A service fuses; 63 A Type C MCBs; BESS 270 kVA, 844 A for 2 s, 140 percent for 5 min, then shutdown; BESS transformer 600 kVA YNd1; device frames CB9 1440 A, CB8 800 A, QA101 1000 A."
+  - "Calibrated, not independent: transformer uk_pct (7.74) was chosen so the max-case three-phase fault at the MSB is 18.7 kA, and the feeder length (1160 m from the MSB to NP_FAR) so the far-pillar max-case fault is about 1.5 kA. The paper does not state the voltage factor it used. A 7.74 percent uk is high for a 1000 kVA unit; the real 18.7 kA figure probably includes LV connection impedance that is not modelled separately."
+  - "Assumed: grid fault level 250 MVA max and 150 MVA min at 11 kV, X/R 10; transformer X/R 6; cable sequence impedances (r0 = 4 r1, x0 = 4 x1); service cable 30 m of 16 mm2 Cu; BESS transformer uk 4 percent; one feeder with three pillars and two houses."
+  - "Assumed BESS behaviour: grid-forming in island with a near-stiff source (0.01 pu), grid-following in grid mode; negative-sequence policy ieee2800 with gain 2 (the paper does not say). Inverter rated current 422 A on the 415 V base so that 2 pu = 844 A at the MSB."
+  - "BESS overload points at 1.15 pu (2400 s) and 1.78 pu (20 s) are read from Figure 2 of the paper and are approximate. 1.4 pu for 300 s and 2.0 pu for 2 s are from the text."
+  - "Trip-unit settings other than the 330 A pickup are approximate fits to Figure 2 (tr = 3 s on the feeder MCCB places its nominal curve across the BESS curve near 750 A). The MCB instantaneous clearing time is the paper's nominal 10 ms; IEC 60898-1 only bounds it at 0.1 s."
+  - "Not studied as fault locations: the transformer LV terminals (cleared by the 11 kV fuse and loss-of-mains protection, which v0.1 does not model) and the buses inside the BESS enclosure (cleared by the BESS's own protection)."
+  - "The 100 A service fuse uses the generic gG gate band, not the AS 60269.3.1 zone quoted in the paper (0.2 to 0.9 s at 844 A)."
