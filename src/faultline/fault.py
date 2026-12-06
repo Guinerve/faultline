@@ -89,6 +89,12 @@ class TerminalCurrent:
         return (float(abs(ia)), float(abs(ib)), float(abs(ic)))
 
     @property
+    def phasors(self) -> tuple[complex, complex, complex]:
+        """Phase current phasors (a, b, c) in amps."""
+        ia, ib, ic = _A @ np.array([self.i0, self.i1, self.i2])
+        return (complex(ia), complex(ib), complex(ic))
+
+    @property
     def max_phase_a(self) -> float:
         return max(self.phases)
 

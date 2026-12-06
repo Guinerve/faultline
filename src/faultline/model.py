@@ -1,4 +1,4 @@
-"""Typed network model for Faultline (schema version 0.1).
+"""Typed network model for Faultline (schema version 0.2, reads 0.1).
 
 This module is the stable interface that other tools import. It holds data
 and topology helpers only. It does no fault calculation and no curve maths.
@@ -18,6 +18,11 @@ Conventions:
   of it (``end: from`` or ``end: to``).
 * Ids are unique across buses, branches, sources, grounding elements and
   devices, so a counterexample can name any element without ambiguity.
+
+Schema 0.2 adds one optional field, ``TripUnit.directional``, and one study
+parameter, ``Study.direction_margin_deg``. It also turns on the meshed
+checker: a schema 0.2 network may have closed loops in a mode. A schema 0.1
+file still loads and behaves as in v0.1 (the checker rejects loops).
 """
 
 from __future__ import annotations
@@ -33,11 +38,13 @@ from typing import Annotated, Literal
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-SCHEMA_VERSION = "0.1"
+SCHEMA_VERSION = "0.2"
+SUPPORTED_SCHEMA_VERSIONS = ("0.1", "0.2")
 
 __all__ = [
     "MCB",
     "SCHEMA_VERSION",
+    "SUPPORTED_SCHEMA_VERSIONS",
     "Branch",
     "Bus",
     "Cable",
@@ -397,6 +404,14 @@ class TripUnit(_DeviceBase):
     settings: dict[str, LSISettings] = Field(min_length=1)
     default_group: str | None = None
     tolerances: LSITolerances = Field(default_factory=LSITolerances)
+    directional: Literal["forward", "reverse"] | None = Field(
+        None,
+        description=(
+            "Schema 0.2. null: non-directional. forward: trips only when fault current "
+            "flows from the device's bus into its branch. reverse: trips only when fault "
+            "current flows out of the branch into the device's bus."
+        ),
+    )
 
     @model_validator(mode="after")
     def _default(self) -> TripUnit:
@@ -453,6 +468,14 @@ class Study(_Model):
     survival_margin_s: float = Field(0.05, ge=0)
     max_clearing_time_s: float = Field(5.0, gt=0)
     min_current_a: float = Field(1.0, gt=0, description="Currents below this count as zero.")
+    direction_margin_deg: float = Field(
+        10.0, ge=0, lt=90,
+        description=(
+            "Schema 0.2. A directional element decides forward or reverse only when the "
+            "angle between its current and the fault current is more than this margin "
+            "away from 90 degrees. Inside the margin its direction is 'unknown'."
+        ),
+    )
 
 
 # ------------------------------------------------------------------------- network
@@ -461,7 +484,7 @@ class Study(_Model):
 class Network(_Model):
     """A complete Faultline network description."""
 
-    schema_version: Literal["0.1"] = SCHEMA_VERSION
+    schema_version: Literal["0.1", "0.2"] = SCHEMA_VERSION
     name: str
     description: str = ""
     frequency_hz: float = 50.0
@@ -514,6 +537,11 @@ class Network(_Model):
         for d in self.devices:
             if d.branch not in branch_ids:
                 raise ValueError(f"device {d.id}: unknown branch {d.branch!r}")
+        if self.schema_version == "0.1":
+            for d in self.devices:
+                if isinstance(d, TripUnit) and d.directional is not None:
+                    raise ValueError(
+                        f"device {d.id}: 'directional' needs schema_version 0.2")
         source_ids = {s.id for s in self.sources}
         for m in self.modes:
             for s in m.sources:
@@ -679,9 +707,10 @@ def network_from_dict(data: dict) -> Network:
     if not isinstance(data, dict):
         raise ModelError("network description must be a mapping")
     version = str(data.get("schema_version", ""))
-    if version != SCHEMA_VERSION:
+    if version not in SUPPORTED_SCHEMA_VERSIONS:
         raise ModelError(
-            f"schema_version {version!r} is not supported; this Faultline reads {SCHEMA_VERSION!r}"
+            f"schema_version {version!r} is not supported; this Faultline reads "
+            f"{', '.join(repr(v) for v in SUPPORTED_SCHEMA_VERSIONS)}"
         )
     data = dict(data, schema_version=version)
     try:

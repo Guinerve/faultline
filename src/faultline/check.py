@@ -41,8 +41,40 @@ Each failure is a :class:`Counterexample` with a witness: currents, trip-time
 intervals, mode, setting group and the rule it broke. Identical failures under
 several setting groups are merged into one counterexample that lists them.
 
-The checker needs each mode to be radial (one path per source). The fault
-solver itself handles meshed networks.
+Radial and meshed modes
+-----------------------
+
+In a radial mode each source has one path to the fault, found by a search of
+the topology. This is the v0.1 behaviour and it is unchanged.
+
+A schema 0.2 network may also have meshed modes (rings, zonal buses with
+bus-ties, dual-fed load centres). There the checker uses the solver's branch
+currents. Each branch that carries at least ``min_current_a`` gets the
+direction in which fault current flows through it. The fault paths are the
+simple paths from each source bus to the faulted bus along those directions,
+so a fault fed from both sides of a ring has two or more paths. On every path
+the rules are the same as above. A pair matters when opening the upstream
+device would leave the source supplying fewer load buses (with the faulted
+bus removed) than opening the downstream device. For source survival the
+fault is isolated from an inverter only when every one of its paths is open.
+
+Directional elements
+--------------------
+
+A trip unit with ``directional: forward`` trips only when fault current flows
+from its bus into its branch; ``reverse`` is the opposite. The direction comes
+from the solver: the device's phase currents are projected onto the fault
+current, phase by phase. This is an ideal polarising quantity, not a model of
+a relay's voltage polarisation or memory. A device whose angle falls within
+``direction_margin_deg`` of 90 degrees has direction ``unknown``: it may trip
+(``t_min`` from its curve) but is not sure to (``t_max`` infinite). A device
+that is blocked by its direction is dropped from the path, because it does
+not take part in clearing that fault. Radial modes use the same rule, which
+is a no-op for schema 0.1 files (they have no directional devices).
+
+Schema 0.1 files keep the v0.1 behaviour: the checker rejects a mode with a
+closed loop. Sequential tripping (current redistribution after the first
+device opens) is not modelled in either case.
 """
 
 from __future__ import annotations
@@ -54,7 +86,7 @@ from dataclasses import asdict, dataclass, field
 
 from . import __version__
 from .devices import Curve, Interval, curve_for
-from .fault import FaultResult, FaultSolver
+from .fault import FaultResult, FaultSolver, TerminalCurrent
 from .model import InverterSource, ModelError, Network, TripUnit
 
 __all__ = [
@@ -285,6 +317,147 @@ def _reachable(net: Network, mode: str, start: str, removed_branch: str) -> set[
     return seen
 
 
+MAX_PATHS_PER_FAULT = 500
+
+
+def _projection(dev: TerminalCurrent, ref: TerminalCurrent) -> float | None:
+    """Cosine of the angle between a terminal current and the fault current.
+
+    The three phase phasors are treated as one complex vector. Positive means
+    the current flows from the terminal's bus into the element in the same
+    sense as the fault current flows into the fault. None if either is zero.
+    """
+    a, b = dev.phasors, ref.phasors
+    num = sum((x * y.conjugate()).real for x, y in zip(a, b))
+    den = math.sqrt(sum(abs(x) ** 2 for x in a) * sum(abs(y) ** 2 for y in b))
+    if den <= 0:
+        return None
+    return num / den
+
+
+def device_direction(net: Network, res: FaultResult, dev_id: str) -> str:
+    """'forward', 'reverse' or 'unknown' for the current a device measures in ``res``.
+
+    Forward means fault current flows from the device's bus into its branch.
+    """
+    cos = _projection(res.device_currents[dev_id], res.fault)
+    if cos is None:
+        return "unknown"
+    lim = math.sin(math.radians(net.study.direction_margin_deg))
+    if cos > lim:
+        return "forward"
+    if cos < -lim:
+        return "reverse"
+    return "unknown"
+
+
+def _direction_state(net: Network, res: FaultResult, dev_id: str) -> str:
+    """'free' (non-directional or direction matches), 'blocked' or 'unknown'."""
+    dev = net.device(dev_id)
+    want = getattr(dev, "directional", None)
+    if want is None:
+        return "free"
+    seen = device_direction(net, res, dev_id)
+    if seen == "unknown":
+        return "unknown"
+    return "free" if seen == want else "blocked"
+
+
+def _directional_interval(net: Network, res: FaultResult, dev_id: str, iv: Interval) -> Interval:
+    state = _direction_state(net, res, dev_id)
+    if state == "blocked":
+        return Interval(math.inf, math.inf)
+    if state == "unknown":
+        return Interval(iv.t_min, math.inf)
+    return iv
+
+
+def _drop_blocked(net: Network, res: FaultResult, paths: list[_Path]) -> list[_Path]:
+    if not any(getattr(d, "directional", None) for d in net.devices):
+        return paths
+    return [_Path(p.source, [d for d in p.devices if _direction_state(net, res, d) != "blocked"])
+            for p in paths]
+
+
+def _flow_graph(net: Network, mode: str, res: FaultResult, min_a: float) -> dict[str, list[tuple[str, str]]]:
+    """Directed graph of fault-current flow: bus -> [(next bus, branch)]."""
+    g: dict[str, list[tuple[str, str]]] = {b.id: [] for b in net.buses}
+    for br in net.closed_branches(mode):
+        cur = res.branch_currents.get(br.id)
+        if cur is None:
+            continue
+        i_from = cur[0]
+        if i_from.max_phase_a < min_a:
+            continue
+        cos = _projection(i_from, res.fault)
+        if cos is None:
+            continue
+        if cos >= 0:
+            g[br.from_bus].append((br.to_bus, br.id))
+        else:
+            g[br.to_bus].append((br.from_bus, br.id))
+    return g
+
+
+def _ordered_devices(net: Network, steps: list[tuple[str, str, str]]) -> list[str]:
+    ordered: list[str] = []
+    for brid, u, _v in steps:  # source -> fault
+        br = net.branch(brid)
+        on = net.devices_on(brid)
+        near_u = "from" if br.from_bus == u else "to"
+        ordered += [d.id for d in on if d.end == near_u]
+        ordered += [d.id for d in on if d.end != near_u]
+    ordered.reverse()
+    return ordered
+
+
+def _meshed_paths(net: Network, mode: str, res: FaultResult, min_a: float) -> list[_Path]:
+    """All simple fault-current paths from each in-service source to the fault bus."""
+    g = _flow_graph(net, mode, res, min_a)
+    out: list[_Path] = []
+    for sid in net.mode(mode).sources:
+        sc = res.source_currents.get(sid)
+        if sc is None or sc.current.max_phase_a < min_a:
+            continue
+        start = net.source(sid).bus
+        if start == res.bus:
+            out.append(_Path(sid, []))
+            continue
+        stack: list[tuple[str, list[tuple[str, str, str]], set[str]]] = [(start, [], {start})]
+        found = 0
+        while stack:
+            u, steps, seen = stack.pop()
+            if u == res.bus:
+                out.append(_Path(sid, _ordered_devices(net, steps)))
+                found += 1
+                if found >= MAX_PATHS_PER_FAULT:
+                    raise ModelError(
+                        f"more than {MAX_PATHS_PER_FAULT} fault paths from {sid} to {res.bus} "
+                        f"in mode {mode}; the meshed checker is meant for small networks")
+                continue
+            for v, br in g[u]:
+                if v not in seen:
+                    stack.append((v, [*steps, (br, u, v)], seen | {v}))
+    return out
+
+
+def _reach_without(net: Network, mode: str, start: str, removed_bus: str,
+                   removed_branch: str | None) -> set[str]:
+    adj = net.adjacency(mode)
+    if start == removed_bus:
+        return set()
+    seen = {start}
+    q = deque([start])
+    while q:
+        u = q.popleft()
+        for v, br in adj[u]:
+            if br == removed_branch or v == removed_bus or v in seen:
+                continue
+            seen.add(v)
+            q.append(v)
+    return seen
+
+
 def _fmt_t(t: float) -> str:
     return "inf" if not math.isfinite(t) else f"{t:.3g} s"
 
@@ -339,10 +512,12 @@ def check_network(
 
     for mode in mode_ids:
         m = network.mode(mode)
-        if not network.is_radial(mode):
+        radial = network.is_radial(mode)
+        if not radial and network.schema_version == "0.1":
             raise ModelError(
                 f"mode {mode}: the network has a closed loop. The v0.1 checker needs a radial "
-                "network in each mode (the fault solver itself handles loops)."
+                "network in each mode (the fault solver itself handles loops). Set "
+                "schema_version to '0.2' to use the meshed checker."
             )
         summary = ModeSummary(mode, m.setting_group, groups_all)
         summaries.append(summary)
@@ -356,17 +531,17 @@ def check_network(
                     results[case] = res
                     n_faults += 1
                     summary.faults_solved += 1
-                    paths = _source_paths(network, mode, res, min_a)
+                    paths = _fault_paths(network, mode, res, min_a, radial)
                     for g in groups_all:
                         n_checks += _check_fault(
                             network, mode, case, res, paths, g, curve, add,
-                            margin, smargin, tmax_allowed, min_a,
+                            margin, smargin, tmax_allowed, min_a, radial,
                         )
                 if "max" in results and "min" in results:
                     for g in groups_all:
                         n_checks += _check_between(
                             network, mode, results["max"], results["min"], g, curve, add,
-                            margin, min_a,
+                            margin, min_a, radial,
                         )
 
     cxs = list(raw.values())
@@ -381,11 +556,42 @@ def check_network(
     return Report(
         network=network.name, counterexamples=cxs, modes=summaries, faults_solved=n_faults,
         checks=n_checks, study=st.model_dump(mode="json"), assumptions=list(network.assumptions),
+        schema_version=network.schema_version,
     )
 
 
+def _fault_paths(net: Network, mode: str, res: FaultResult, min_a: float,
+                 radial: bool) -> list[_Path]:
+    paths = _source_paths(net, mode, res, min_a) if radial else _meshed_paths(net, mode, res, min_a)
+    return _drop_blocked(net, res, paths)
+
+
+def _pair_relevance(net: Network, mode: str, fault_bus: str, radial: bool):
+    """Return ``relevant(src_bus, down, up)``: does the pair's order change what stays supplied?
+
+    Radial modes use the v0.1 rule (loads reachable from the source after
+    opening each device). Meshed modes remove the faulted bus as well,
+    because opening a single device in a ring rarely disconnects anything.
+    """
+    cache: dict[tuple[str, str], frozenset[str]] = {}
+
+    def kept(src_bus: str, dev_id: str) -> frozenset[str]:
+        key = (src_bus, dev_id)
+        if key not in cache:
+            br = net.device(dev_id).branch
+            reach = (_reachable(net, mode, src_bus, br) if radial
+                     else _reach_without(net, mode, src_bus, fault_bus, br))
+            cache[key] = frozenset(b for b in reach if net.bus(b).has_load)
+        return cache[key]
+
+    def relevant(src_bus: str, down: str, up: str) -> bool:
+        return kept(src_bus, down) != kept(src_bus, up)
+
+    return relevant
+
+
 def _check_fault(net, mode, case, res, paths, g, curve, add, margin, smargin, tmax_allowed,
-                 min_a) -> int:
+                 min_a, radial=True) -> int:
     intended = net.mode(mode).setting_group
     inst_zone = net.study.instantaneous_zone_s
     checks = 0
@@ -394,6 +600,8 @@ def _check_fault(net, mode, case, res, paths, g, curve, add, margin, smargin, tm
         dev = net.device(dev_id)
         cur = res.device_currents[dev_id]
         iv: Interval = curve(dev_id, g).interval(cur.max_phase_a, cur.residual_a)
+        if getattr(dev, "directional", None) is not None:
+            iv = _directional_interval(net, res, dev_id, iv)
         grp = dev.group_for(g) if isinstance(dev, TripUnit) else None
         return DeviceWitness(dev_id, dev.kind, grp, cur.max_phase_a, cur.residual_a,
                              iv.t_min, iv.t_max)
@@ -406,9 +614,7 @@ def _check_fault(net, mode, case, res, paths, g, curve, add, margin, smargin, tm
             requirement=requirement, shortfall_s=shortfall, message=message,
         )
 
-    def load_kept(src_bus: str, dev_id: str) -> frozenset[str]:
-        reach = _reachable(net, mode, src_bus, net.device(dev_id).branch)
-        return frozenset(b for b in reach if net.bus(b).has_load)
+    relevant = _pair_relevance(net, mode, res.bus, radial)
 
     def sel_severity(wu: DeviceWitness) -> str:
         return "unproven" if wu.t_min < inst_zone else "non-selective"
@@ -421,7 +627,7 @@ def _check_fault(net, mode, case, res, paths, g, curve, add, margin, smargin, tm
             if (down, up) in seen_pairs:
                 continue
             seen_pairs.add((down, up))
-            if load_kept(src_bus, down) == load_kept(src_bus, up):
+            if not relevant(src_bus, down, up):
                 continue
             checks += 1
             wd, wu = witness(down), witness(up)
@@ -476,6 +682,8 @@ def _check_fault(net, mode, case, res, paths, g, curve, add, margin, smargin, tm
                        f"(fastest sure clearing: {best.id} at {_fmt_t(best.t_max)})"), g)
 
     # -- source survival
+    if not radial:
+        return checks + _survival_meshed(net, mode, res, paths, witness, cx, add, g, smargin)
     for p in paths:
         src = net.source(p.source)
         if not isinstance(src, InverterSource) or src.overload_trip is None:
@@ -517,6 +725,53 @@ def _check_fault(net, mode, case, res, paths, g, curve, add, margin, smargin, tm
     return checks
 
 
+def _survival_meshed(net, mode, res, paths, witness, cx, add, g, smargin) -> int:
+    """Source survival when an inverter has several paths to the fault.
+
+    The fault is isolated from the inverter when every path is open, so
+    ``t_isolate`` is the largest, over its paths, of the fastest sure clearing
+    on that path. The rule applies only if the inverter still reaches a load
+    bus once the faulted bus is gone.
+    """
+    checks = 0
+    by_src: dict[str, list[_Path]] = {}
+    for p in paths:
+        by_src.setdefault(p.source, []).append(p)
+    for sid, ps in by_src.items():
+        src = net.source(sid)
+        if not isinstance(src, InverterSource) or src.overload_trip is None:
+            continue
+        sc = res.source_currents[sid]
+        t_s = src.overload_trip.survival_time_min(sc.current.max_phase_a / sc.rated_a)
+        if not math.isfinite(t_s):
+            continue
+        reach = _reach_without(net, mode, src.bus, res.bus, None)
+        if not any(net.bus(b).has_load for b in reach):
+            continue
+        if any(not p.devices for p in ps):
+            continue  # a path with no device: the sensitivity rule reports it
+        checks += 1
+        per_path = [min((witness(d) for d in p.devices), key=lambda w: w.t_max) for p in ps]
+        w_iso = max(per_path, key=lambda w: w.t_max)
+        t_iso = w_iso.t_max
+        if t_iso + smargin <= t_s:
+            continue
+        others = [s for s in net.mode(mode).sources
+                  if s != sid and net.source(s).bus in reach and net.is_voltage_forming(s, mode)]
+        sw = SourceWitness(sid, sc.current.max_phase_a, sc.limit_a, sc.demand_a,
+                           sc.saturated, t_s, bool(others))
+        severity = "source lost" if others else "supply lost"
+        consequence = ("the rest of the system stays on " + ", ".join(others)) if others else (
+            "the healthy part of the system loses supply")
+        add(cx("source_survival", severity, [w_iso], sw,
+               f"every path from {sid} open: max_paths(min t_max) + {smargin} s <= survival time",
+               t_iso + smargin - t_s if math.isfinite(t_iso) else math.inf,
+               f"{sid} carries {sc.current.max_phase_a:.0f} A and shuts down after "
+               f"{_fmt_t(t_s)}, before the last of its {len(ps)} fault paths is opened "
+               f"({w_iso.id} at {_fmt_t(t_iso)}); {consequence}"), g)
+    return checks
+
+
 BETWEEN_SAMPLES = 12
 
 
@@ -532,7 +787,7 @@ def _lerp_log(a: float, b: float, t: float) -> float:
     return math.exp(math.log(a) + t * (math.log(b) - math.log(a)))
 
 
-def _check_between(net, mode, res_max, res_min, g, curve, add, margin, min_a) -> int:
+def _check_between(net, mode, res_max, res_min, g, curve, add, margin, min_a, radial=True) -> int:
     """Selectivity at fault currents between the min and max cases.
 
     Both devices' currents are interpolated on a log scale between their min-
@@ -544,17 +799,19 @@ def _check_between(net, mode, res_max, res_min, g, curve, add, margin, min_a) ->
     inst_zone = net.study.instantaneous_zone_s
     checks = 0
     seen: set[tuple[str, str]] = set()
-    for p in _source_paths(net, mode, res_max, min_a):
+    relevant = _pair_relevance(net, mode, res_max.bus, radial)
+    for p in _fault_paths(net, mode, res_max, min_a, radial):
         src_bus = net.source(p.source).bus
         for down, up in zip(p.devices, p.devices[1:]):
             if (down, up) in seen:
                 continue
             seen.add((down, up))
-            keep_d = _reachable(net, mode, src_bus, net.device(down).branch)
-            keep_u = _reachable(net, mode, src_bus, net.device(up).branch)
-            if {b for b in keep_d if net.bus(b).has_load} == {
-                    b for b in keep_u if net.bus(b).has_load}:
+            if not relevant(src_bus, down, up):
                 continue
+            if any(_direction_state(net, r, d) != "free"
+                   for r in (res_max, res_min) for d in (down, up)
+                   if getattr(net.device(d), "directional", None) is not None):
+                continue  # direction not certain at both ends of the range
             cd = (res_min.device_currents[down], res_max.device_currents[down])
             cu = (res_min.device_currents[up], res_max.device_currents[up])
             if min(c.max_phase_a for c in cd + cu) < min_a:
