@@ -32,6 +32,11 @@ every fault type, the checker solves the fault and applies three rules:
     exists the inverter would be lost with the faulted section anyway, and the
     rule does not apply.
 
+Selectivity is also checked at fault currents between the two cases
+(``case: between``), by log-interpolating each device's current between its
+min- and max-case values, because an overlap can sit inside that range (for
+example in an MCB's magnetic band).
+
 Each failure is a :class:`Counterexample` with a witness: currents, trip-time
 intervals, mode, setting group and the rule it broke. Identical failures under
 several setting groups are merged into one counterexample that lists them.
@@ -341,13 +346,14 @@ def check_network(
             )
         summary = ModeSummary(mode, m.setting_group, groups_all)
         summaries.append(summary)
-        for case in cases:
-            solver = FaultSolver(network, mode, case)
-            for bus in solver.buses:
-                if not network.bus(bus).fault_study:
-                    continue
-                for ft in types:
+        solvers = {case: FaultSolver(network, mode, case) for case in cases}
+        buses = [b for b in next(iter(solvers.values())).buses if network.bus(b).fault_study]
+        for bus in buses:
+            for ft in types:
+                results = {}
+                for case, solver in solvers.items():
                     res = solver.solve(bus, ft)
+                    results[case] = res
                     n_faults += 1
                     summary.faults_solved += 1
                     paths = _source_paths(network, mode, res, min_a)
@@ -355,6 +361,12 @@ def check_network(
                         n_checks += _check_fault(
                             network, mode, case, res, paths, g, curve, add,
                             margin, smargin, tmax_allowed, min_a,
+                        )
+                if "max" in results and "min" in results:
+                    for g in groups_all:
+                        n_checks += _check_between(
+                            network, mode, results["max"], results["min"], g, curve, add,
+                            margin, min_a,
                         )
 
     cxs = list(raw.values())
@@ -502,6 +514,91 @@ def _check_fault(net, mode, case, res, paths, g, curve, add, margin, smargin, tm
                f"{p.source} carries {sc.current.max_phase_a:.0f} A and shuts down after "
                f"{_fmt_t(t_s)}, before {d_iso} isolates the fault ({_fmt_t(t_iso)}); "
                f"{consequence}"), g)
+    return checks
+
+
+BETWEEN_SAMPLES = 12
+
+
+def _pair_fails(cv_d: Curve, cv_u: Curve, c_d, c_u, margin: float) -> bool:
+    ivd = cv_d.interval(c_d.max_phase_a, c_d.residual_a)
+    ivu = cv_u.interval(c_u.max_phase_a, c_u.residual_a)
+    return math.isfinite(ivu.t_min) and ivd.t_max + margin > ivu.t_min
+
+
+def _lerp_log(a: float, b: float, t: float) -> float:
+    if a <= 0 or b <= 0:
+        return a + t * (b - a)
+    return math.exp(math.log(a) + t * (math.log(b) - math.log(a)))
+
+
+def _check_between(net, mode, res_max, res_min, g, curve, add, margin, min_a) -> int:
+    """Selectivity at fault currents between the min and max cases.
+
+    Both devices' currents are interpolated on a log scale between their min-
+    and max-case values. If the pair passes at both end points but fails at a
+    sample in between, the worst sample becomes a counterexample with case
+    ``between``.
+    """
+    intended = net.mode(mode).setting_group
+    inst_zone = net.study.instantaneous_zone_s
+    checks = 0
+    seen: set[tuple[str, str]] = set()
+    for p in _source_paths(net, mode, res_max, min_a):
+        src_bus = net.source(p.source).bus
+        for down, up in zip(p.devices, p.devices[1:]):
+            if (down, up) in seen:
+                continue
+            seen.add((down, up))
+            keep_d = _reachable(net, mode, src_bus, net.device(down).branch)
+            keep_u = _reachable(net, mode, src_bus, net.device(up).branch)
+            if {b for b in keep_d if net.bus(b).has_load} == {
+                    b for b in keep_u if net.bus(b).has_load}:
+                continue
+            cd = (res_min.device_currents[down], res_max.device_currents[down])
+            cu = (res_min.device_currents[up], res_max.device_currents[up])
+            if min(c.max_phase_a for c in cd + cu) < min_a:
+                continue
+            checks += 1
+
+            cv_d, cv_u = curve(down, g), curve(up, g)
+            if any(_pair_fails(cv_d, cv_u, a, b, margin) for a, b in zip(cd, cu)):
+                continue  # already reported at an end point
+            worst = None
+            for k in range(1, BETWEEN_SAMPLES):
+                t = k / BETWEEN_SAMPLES
+                idp = _lerp_log(cd[0].max_phase_a, cd[1].max_phase_a, t)
+                idr = _lerp_log(cd[0].residual_a, cd[1].residual_a, t)
+                iup = _lerp_log(cu[0].max_phase_a, cu[1].max_phase_a, t)
+                iur = _lerp_log(cu[0].residual_a, cu[1].residual_a, t)
+                ivd = curve(down, g).interval(idp, idr)
+                ivu = curve(up, g).interval(iup, iur)
+                if not math.isfinite(ivu.t_min):
+                    continue
+                short = math.inf if not math.isfinite(ivd.t_max) else (
+                    ivd.t_max + margin - ivu.t_min)
+                if short > 0 and (worst is None or short > worst[0]):
+                    i_f = _lerp_log(res_min.fault_current_a, res_max.fault_current_a, t)
+                    worst = (short, idp, idr, ivd, iup, iur, ivu, i_f)
+            if worst is None:
+                continue
+            short, idp, idr, ivd, iup, iur, ivu, i_f = worst
+            dd, du = net.device(down), net.device(up)
+            wd = DeviceWitness(down, dd.kind, dd.group_for(g) if isinstance(dd, TripUnit) else None,
+                               idp, idr, ivd.t_min, ivd.t_max)
+            wu = DeviceWitness(up, du.kind, du.group_for(g) if isinstance(du, TripUnit) else None,
+                               iup, iur, ivu.t_min, ivu.t_max)
+            sev = "unproven" if wu.t_min < inst_zone else "non-selective"
+            add(Counterexample(
+                rule="selectivity", severity=sev, mode=mode, case="between", bus=res_max.bus,
+                fault_type=res_max.fault_type, groups=[g], intended_group=intended,
+                fault_current_a=i_f, devices=[wd, wu], source=None,
+                requirement=f"{down}.t_max + {margin} s <= {up}.t_min",
+                shortfall_s=short,
+                message=(f"at an intermediate fault current ({i_f:.0f} A, between the min and max "
+                         f"cases) {down} clears by {_fmt_t(wd.t_max)} but {up} can trip from "
+                         f"{_fmt_t(wu.t_min)}"),
+            ), g)
     return checks
 
 

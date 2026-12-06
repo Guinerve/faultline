@@ -128,3 +128,25 @@ def test_cli_exit_codes(tmp_path, capsys):
 def test_shortfall_is_finite_or_inf(narara_report):
     for c in narara_report.counterexamples:
         assert c.shortfall_s > 0 or math.isinf(c.shortfall_s)
+
+
+def test_overlap_between_min_and_max_cases_is_found():
+    """The pair passes at both case currents but overlaps inside the MCB magnetic band."""
+    def build(d):
+        d["buses"].append({"id": "FAR", "kv": 0.415})
+        d["branches"].append({"kind": "switch", "id": "MCB_SW", "from": "DB", "to": "FAR"})
+        d["branches"][1]["length_m"] = 255
+        d["branches"][1].update(r1_ohm_per_km=1.15, x1_ohm_per_km=0.08,
+                                r0_ohm_per_km=4.6, x0_ohm_per_km=0.32)
+        d["devices"][1]["settings"]["normal"] = {"ir_a": 300, "tr_s": 0.5}
+        d["devices"].append({"kind": "mcb", "id": "MCB", "branch": "MCB_SW", "rating_a": 63,
+                             "curve": "C"})
+        d["study"]["fault_resistance_ohm_min"] = 0.45
+        d["study"]["fault_types"] = ["3ph"]
+    net = modified("radial_hand", build)
+    r = check_network(net)
+    far = [c for c in r.counterexamples if c.bus == "FAR" and c.rule == "selectivity"]
+    assert [c.case for c in far] == ["between"]
+    down, up = far[0].devices
+    assert (down.id, up.id) == ("MCB", "Q2")
+    assert 315 <= down.current_a <= 630  # inside the Type C magnetic band
