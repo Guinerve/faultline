@@ -1,7 +1,7 @@
 [project]
 name = "faultline"
-version = "0.1.0"
-description = "A protection-coordination checker for inverter-dominated and islanded LV microgrids. It checks selectivity, sensitivity and source survival in every operating mode and setting group, and reports counterexamples."
+version = "0.2.0"
+description = "A protection-coordination checker for inverter-dominated and islanded microgrids and ship power systems. It checks selectivity, sensitivity and source survival in every operating mode and setting group (radial and meshed), and adds naval generator-loss, MIL-STD-1399-300 pulse, energy-magazine and DC protection checks."
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }

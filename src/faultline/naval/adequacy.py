@@ -183,7 +183,7 @@ def _case(plant: Plant, lineup: Lineup, lost: tuple[str, ...]) -> LossCase:
             why.append(f"a {step:.0f} kW load step against an acceptance of {step_lim:.0f} kW")
         if window > over_lim + 1e-6:
             why.append(f"{window:.0f} kW connected against a short-time limit of {over_lim:.0f} kW")
-        msg = (f"after losing {lost_s}, {', '.join(g.id for g in surv)} see "
+        msg = (f"after losing {lost_s}, the survivors ({', '.join(g.id for g in surv)}) see "
                f"{' and '.join(why)} before the slow sheds act ({st.step_window_s} s window); "
                "they may trip and take the vital load with them")
     elif by_class.get("semi_vital", 0) > 0:
