@@ -1,0 +1,483 @@
+"""Exhaustive protection checks with counterexamples.
+
+For every operating mode, every active setting group (the intended one and
+every mismatched one), both cases (max and min), every fault-study bus and
+every fault type, the checker solves the fault and applies three rules:
+
+``selectivity``
+    For each adjacent pair of devices on a path from a source to the fault,
+    the downstream device must clear before the upstream device can trip:
+    ``down.t_max + selectivity_margin_s <= up.t_min``. If the upstream device
+    cannot trip at its current, the pair passes. If the downstream device might
+    never trip but the upstream one can, the pair fails.
+
+``sensitivity`` (min case only)
+    On each path that carries current from a source to the fault, at least one
+    device must clear within ``max_clearing_time_s`` (``t_max`` at the min-case
+    current). A fault whose total current is below ``min_current_a`` fails.
+
+``source_survival`` (both cases)
+    An inverter with an overload trip curve must survive until the fault is
+    isolated from it: ``t_isolate + survival_margin_s <= t_survive``. Here
+    ``t_isolate`` is the smallest ``t_max`` of the devices on its path whose
+    opening leaves the inverter connected to a load bus. If no such device
+    exists the inverter would be lost with the faulted section anyway, and the
+    rule does not apply.
+
+Each failure is a :class:`Counterexample` with a witness: currents, trip-time
+intervals, mode, setting group and the rule it broke. Identical failures under
+several setting groups are merged into one counterexample that lists them.
+
+The checker needs each mode to be radial (one path per source). The fault
+solver itself handles meshed networks.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+from collections import deque
+from dataclasses import asdict, dataclass, field
+
+from . import __version__
+from .devices import Curve, Interval, curve_for
+from .fault import FaultResult, FaultSolver
+from .model import InverterSource, ModelError, Network, TripUnit
+
+__all__ = [
+    "SEVERITY_ORDER",
+    "Counterexample",
+    "DeviceWitness",
+    "ModeSummary",
+    "Report",
+    "SourceWitness",
+    "check_network",
+    "passing_modes",
+]
+
+SEVERITY_ORDER = {"supply lost": 0, "uncleared": 1, "non-selective": 2, "source lost": 3}
+
+
+def _num(x: float) -> float | None:
+    """JSON-safe number: infinity becomes null."""
+    if x is None or not math.isfinite(x):
+        return None
+    return round(float(x), 4)
+
+
+@dataclass(frozen=True)
+class DeviceWitness:
+    id: str
+    kind: str
+    group: str | None
+    current_a: float
+    residual_a: float
+    t_min: float
+    t_max: float
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id, "kind": self.kind, "group": self.group,
+            "current_a": _num(self.current_a), "residual_a": _num(self.residual_a),
+            "t_min_s": _num(self.t_min), "t_max_s": _num(self.t_max),
+        }
+
+
+@dataclass(frozen=True)
+class SourceWitness:
+    id: str
+    current_a: float
+    limit_a: float | None
+    demand_a: float | None
+    saturated: bool
+    survival_s: float
+    other_sources_remain: bool
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id, "current_a": _num(self.current_a), "limit_a": _num(self.limit_a),
+            "demand_a": _num(self.demand_a), "saturated": self.saturated,
+            "survival_s": _num(self.survival_s),
+            "other_sources_remain": self.other_sources_remain,
+        }
+
+
+@dataclass
+class Counterexample:
+    """One rule failure with its witness."""
+
+    rule: str
+    severity: str
+    mode: str
+    case: str
+    bus: str
+    fault_type: str
+    groups: list[str | None]
+    intended_group: str | None
+    fault_current_a: float
+    devices: list[DeviceWitness]
+    source: SourceWitness | None
+    requirement: str
+    shortfall_s: float
+    message: str
+
+    @property
+    def mismatch(self) -> bool:
+        """True if this failure occurs only with a setting group other than the intended one."""
+        if self.intended_group is None:
+            return False
+        return self.intended_group not in self.groups
+
+    def to_dict(self) -> dict:
+        return {
+            "rule": self.rule, "severity": self.severity, "mode": self.mode, "case": self.case,
+            "bus": self.bus, "fault_type": self.fault_type, "groups": self.groups,
+            "intended_group": self.intended_group, "mismatch": self.mismatch,
+            "fault_current_a": _num(self.fault_current_a),
+            "devices": [d.to_dict() for d in self.devices],
+            "source": self.source.to_dict() if self.source else None,
+            "requirement": self.requirement, "shortfall_s": _num(self.shortfall_s),
+            "message": self.message,
+        }
+
+
+@dataclass
+class ModeSummary:
+    id: str
+    intended_group: str | None
+    groups_checked: list[str | None]
+    faults_solved: int = 0
+    design_failures: int = 0
+    mismatch_failures: int = 0
+
+    @property
+    def passes(self) -> bool:
+        return self.design_failures == 0
+
+    @property
+    def passes_all_groups(self) -> bool:
+        return self.design_failures == 0 and self.mismatch_failures == 0
+
+
+@dataclass
+class Report:
+    """Result of :func:`check_network`."""
+
+    network: str
+    counterexamples: list[Counterexample]
+    modes: list[ModeSummary]
+    faults_solved: int
+    checks: int
+    study: dict
+    assumptions: list[str] = field(default_factory=list)
+    faultline_version: str = __version__
+    schema_version: str = "0.1"
+
+    @property
+    def passed(self) -> bool:
+        return not self.counterexamples
+
+    @property
+    def design_failures(self) -> list[Counterexample]:
+        return [c for c in self.counterexamples if not c.mismatch]
+
+    @property
+    def mismatch_failures(self) -> list[Counterexample]:
+        return [c for c in self.counterexamples if c.mismatch]
+
+    def passing_modes(self, include_mismatch: bool = False) -> list[str]:
+        """Modes with no failure under their intended setting group.
+
+        With ``include_mismatch=True`` a mode must also pass under every other
+        setting group, so it stays protected if a group change fails.
+        """
+        return [m.id for m in self.modes
+                if (m.passes_all_groups if include_mismatch else m.passes)]
+
+    def to_dict(self) -> dict:
+        return {
+            "faultline_version": self.faultline_version,
+            "schema_version": self.schema_version,
+            "network": self.network,
+            "passed": self.passed,
+            "summary": {
+                "faults_solved": self.faults_solved,
+                "rule_checks": self.checks,
+                "counterexamples": len(self.counterexamples),
+                "design_failures": len(self.design_failures),
+                "mismatch_failures": len(self.mismatch_failures),
+                "passing_modes": self.passing_modes(),
+                "passing_modes_all_groups": self.passing_modes(include_mismatch=True),
+            },
+            "modes": [asdict(m) | {"passes": m.passes, "passes_all_groups": m.passes_all_groups}
+                      for m in self.modes],
+            "study": self.study,
+            "assumptions": self.assumptions,
+            "counterexamples": [c.to_dict() for c in self.counterexamples],
+            "notes": [
+                ("Times are seconds. null means infinite: t_min null = cannot trip, "
+                "t_max null = might never trip."),
+                "Curves are generic, from public standards' device classes, not product curves.",
+                ("Phasor-domain steady state. The first 40-80 ms of inverter fault current "
+                "(settling) is not modelled."),
+            ],
+        }
+
+    def to_json(self, indent: int = 2) -> str:
+        return json.dumps(self.to_dict(), indent=indent)
+
+
+# ----------------------------------------------------------------------- helpers
+
+
+@dataclass
+class _Path:
+    source: str
+    devices: list[str]  # ordered from the fault outward
+
+
+def _source_paths(net: Network, mode: str, res: FaultResult, min_a: float) -> list[_Path]:
+    out = []
+    for sid in net.mode(mode).sources:
+        sc = res.source_currents.get(sid)
+        if sc is None or sc.current.max_phase_a < min_a:
+            continue
+        steps = net.path(mode, net.source(sid).bus, res.bus)
+        if steps is None:
+            continue
+        ordered: list[str] = []
+        for brid, u, _v in steps:  # source -> fault
+            br = net.branch(brid)
+            on = net.devices_on(brid)
+            near_u = "from" if br.from_bus == u else "to"
+            ordered += [d.id for d in on if d.end == near_u]
+            ordered += [d.id for d in on if d.end != near_u]
+        ordered.reverse()
+        out.append(_Path(sid, ordered))
+    return out
+
+
+def _reachable(net: Network, mode: str, start: str, removed_branch: str) -> set[str]:
+    adj = net.adjacency(mode)
+    seen = {start}
+    q = deque([start])
+    while q:
+        u = q.popleft()
+        for v, br in adj[u]:
+            if br != removed_branch and v not in seen:
+                seen.add(v)
+                q.append(v)
+    return seen
+
+
+def _fmt_t(t: float) -> str:
+    return "inf" if not math.isfinite(t) else f"{t:.3g} s"
+
+
+# ------------------------------------------------------------------------- check
+
+
+def check_network(
+    network: Network,
+    *,
+    modes: list[str] | None = None,
+    cases: tuple[str, ...] = ("max", "min"),
+    fault_types: list[str] | None = None,
+) -> Report:
+    """Run every check on every mode, setting group, case, bus and fault type.
+
+    Returns a :class:`Report` whose counterexamples are ranked: failures under
+    the intended setting group first, then by severity, then by time shortfall.
+    """
+    st = network.study
+    margin, smargin = st.selectivity_margin_s, st.survival_margin_s
+    tmax_allowed, min_a = st.max_clearing_time_s, st.min_current_a
+    groups_all: list[str | None] = list(network.setting_groups()) or [None]
+    types = fault_types or st.fault_types
+    mode_ids = modes or [m.id for m in network.modes]
+
+    raw: dict[tuple, Counterexample] = {}
+    summaries: list[ModeSummary] = []
+    n_faults = n_checks = 0
+    curve_cache: dict[tuple[str, str | None], Curve] = {}
+
+    def curve(dev_id: str, g: str | None) -> Curve:
+        key = (dev_id, g)
+        if key not in curve_cache:
+            curve_cache[key] = curve_for(network.device(dev_id), g)
+        return curve_cache[key]
+
+    def add(cx: Counterexample, g: str | None) -> None:
+        key = (
+            cx.rule, cx.mode, cx.case, cx.bus, cx.fault_type,
+            tuple((d.id, d.group, round(d.t_min, 6) if math.isfinite(d.t_min) else "inf",
+                   round(d.t_max, 6) if math.isfinite(d.t_max) else "inf")
+                  for d in cx.devices),
+            cx.source.id if cx.source else None,
+        )
+        if key in raw:
+            if g not in raw[key].groups:
+                raw[key].groups.append(g)
+        else:
+            cx.groups = [g]
+            raw[key] = cx
+
+    for mode in mode_ids:
+        m = network.mode(mode)
+        if not network.is_radial(mode):
+            raise ModelError(
+                f"mode {mode}: the network has a closed loop. The v0.1 checker needs a radial "
+                "network in each mode (the fault solver itself handles loops)."
+            )
+        summary = ModeSummary(mode, m.setting_group, groups_all)
+        summaries.append(summary)
+        for case in cases:
+            solver = FaultSolver(network, mode, case)
+            for bus in solver.buses:
+                if not network.bus(bus).fault_study:
+                    continue
+                for ft in types:
+                    res = solver.solve(bus, ft)
+                    n_faults += 1
+                    summary.faults_solved += 1
+                    paths = _source_paths(network, mode, res, min_a)
+                    for g in groups_all:
+                        n_checks += _check_fault(
+                            network, mode, case, res, paths, g, curve, add,
+                            margin, smargin, tmax_allowed, min_a,
+                        )
+
+    cxs = list(raw.values())
+    cxs.sort(key=lambda c: (
+        c.mismatch, SEVERITY_ORDER[c.severity],
+        -(c.shortfall_s if math.isfinite(c.shortfall_s) else 1e9),
+        c.mode, c.case, c.bus, c.fault_type,
+    ))
+    for s in summaries:
+        s.design_failures = sum(1 for c in cxs if c.mode == s.id and not c.mismatch)
+        s.mismatch_failures = sum(1 for c in cxs if c.mode == s.id and c.mismatch)
+    return Report(
+        network=network.name, counterexamples=cxs, modes=summaries, faults_solved=n_faults,
+        checks=n_checks, study=st.model_dump(mode="json"), assumptions=list(network.assumptions),
+    )
+
+
+def _check_fault(net, mode, case, res, paths, g, curve, add, margin, smargin, tmax_allowed,
+                 min_a) -> int:
+    intended = net.mode(mode).setting_group
+    checks = 0
+
+    def witness(dev_id: str) -> DeviceWitness:
+        dev = net.device(dev_id)
+        cur = res.device_currents[dev_id]
+        iv: Interval = curve(dev_id, g).interval(cur.max_phase_a, cur.residual_a)
+        grp = dev.group_for(g) if isinstance(dev, TripUnit) else None
+        return DeviceWitness(dev_id, dev.kind, grp, cur.max_phase_a, cur.residual_a,
+                             iv.t_min, iv.t_max)
+
+    def cx(rule, severity, devices, source, requirement, shortfall, message):
+        return Counterexample(
+            rule=rule, severity=severity, mode=mode, case=case, bus=res.bus,
+            fault_type=res.fault_type, groups=[g], intended_group=intended,
+            fault_current_a=res.fault_current_a, devices=devices, source=source,
+            requirement=requirement, shortfall_s=shortfall, message=message,
+        )
+
+    # -- selectivity
+    seen_pairs: set[tuple[str, str]] = set()
+    for p in paths:
+        for down, up in zip(p.devices, p.devices[1:]):
+            if (down, up) in seen_pairs:
+                continue
+            seen_pairs.add((down, up))
+            checks += 1
+            wd, wu = witness(down), witness(up)
+            if not math.isfinite(wu.t_min):
+                continue
+            if not math.isfinite(wd.t_max):
+                add(cx("selectivity", "non-selective", [wd, wu], None,
+                       f"{down}.t_max + {margin} s <= {up}.t_min",
+                       math.inf,
+                       f"{down} might not trip at {wd.current_a:.0f} A, but {up} can trip "
+                       f"from {_fmt_t(wu.t_min)}"), g)
+            elif wd.t_max + margin > wu.t_min:
+                short = wd.t_max + margin - wu.t_min
+                add(cx("selectivity", "non-selective", [wd, wu], None,
+                       f"{down}.t_max + {margin} s <= {up}.t_min", short,
+                       f"{down} clears by {_fmt_t(wd.t_max)} but {up} can trip from "
+                       f"{_fmt_t(wu.t_min)} (margin {margin} s)"), g)
+
+    # -- sensitivity (min case)
+    if case == "min":
+        checks += 1
+        if res.fault_current_a < min_a:
+            add(cx("sensitivity", "uncleared", [], None,
+                   f"fault current >= {min_a} A", math.inf,
+                   f"{res.fault_type} fault current is {res.fault_current_a:.2f} A; no "
+                   "overcurrent device can detect it (check the zero-sequence path)"), g)
+        for p in paths:
+            checks += 1
+            ws = [witness(d) for d in p.devices]
+            if not ws:
+                add(cx("sensitivity", "uncleared", [], None,
+                       f"a device between {p.source} and the fault", math.inf,
+                       f"no protective device between source {p.source} and the fault"), g)
+                continue
+            best = min(ws, key=lambda w: w.t_max)
+            if best.t_max > tmax_allowed:
+                add(cx("sensitivity", "uncleared", ws, None,
+                       f"min(t_max) <= {tmax_allowed} s on the path from {p.source}",
+                       best.t_max - tmax_allowed,
+                       f"no device on the path from {p.source} clears within {tmax_allowed} s "
+                       f"(fastest sure clearing: {best.id} at {_fmt_t(best.t_max)})"), g)
+
+    # -- source survival
+    for p in paths:
+        src = net.source(p.source)
+        if not isinstance(src, InverterSource) or src.overload_trip is None:
+            continue
+        sc = res.source_currents[p.source]
+        i_pu = sc.current.max_phase_a / sc.rated_a
+        t_s = src.overload_trip.survival_time_min(i_pu)
+        if not math.isfinite(t_s):
+            continue
+        src_bus = src.bus
+        candidates = []
+        for d in p.devices:
+            reach = _reachable(net, mode, src_bus, net.device(d).branch)
+            if any(net.bus(b).has_load for b in reach):
+                candidates.append((d, reach))
+        if not candidates:
+            continue
+        checks += 1
+        ws = {d: witness(d) for d, _ in candidates}
+        d_iso, reach = min(candidates, key=lambda c: ws[c[0]].t_max)
+        t_iso = ws[d_iso].t_max
+        if t_iso + smargin <= t_s:
+            continue
+        others = [
+            s for s in net.mode(mode).sources
+            if s != p.source and net.source(s).bus in reach and net.is_voltage_forming(s, mode)
+        ]
+        sw = SourceWitness(p.source, sc.current.max_phase_a, sc.limit_a, sc.demand_a,
+                           sc.saturated, t_s, bool(others))
+        severity = "source lost" if others else "supply lost"
+        consequence = ("the rest of the system stays on " + ", ".join(others)) if others else (
+            "the healthy part of the system loses supply")
+        add(cx("source_survival", severity, [ws[d_iso]], sw,
+               f"{d_iso}.t_max + {smargin} s <= {p.source} survival time",
+               t_iso + smargin - t_s if math.isfinite(t_iso) else math.inf,
+               f"{p.source} carries {sc.current.max_phase_a:.0f} A and shuts down after "
+               f"{_fmt_t(t_s)}, before {d_iso} isolates the fault ({_fmt_t(t_iso)}); "
+               f"{consequence}"), g)
+    return checks
+
+
+def passing_modes(network: Network, include_mismatch: bool = False) -> list[str]:
+    """Ids of modes that pass every check under their intended setting group.
+
+    With ``include_mismatch=True`` a mode must also pass under every other
+    setting group. This is the query a dispatcher uses to restrict itself to
+    protection-verified modes.
+    """
+    return check_network(network).passing_modes(include_mismatch=include_mismatch)

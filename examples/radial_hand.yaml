@@ -1,0 +1,70 @@
+schema_version: "0.1"
+name: radial-hand-calc
+description: >
+  Small radial network for hand-checking the fault solver: an 11 kV grid
+  equivalent, a 1000 kVA Dyn11 transformer, an LV main switchboard (MSB) with
+  an ACB incomer, and one 120 m cable to a distribution board (DB) protected by
+  an MCCB. All values are example values chosen for the hand calculation in
+  docs/validation.md.
+
+study:
+  c_max: 1.10
+  c_min: 0.95
+  cable_r_factor_min: 1.24
+
+buses:
+  - {id: HV, kv: 11.0, fault_study: false, has_load: false}
+  - {id: MSB, kv: 0.415}
+  - {id: DB, kv: 0.415}
+
+branches:
+  - kind: transformer
+    id: TX1
+    from: HV
+    to: MSB
+    sn_kva: 1000
+    uk_pct: 5.0
+    x_r: 6.0
+    vector_group: Dyn11
+  - kind: cable
+    id: C1
+    from: MSB
+    to: DB
+    length_m: 120
+    r1_ohm_per_km: 0.0754
+    x1_ohm_per_km: 0.0710
+    r0_ohm_per_km: 0.3016
+    x0_ohm_per_km: 0.2840
+
+sources:
+  - kind: grid
+    id: GRID
+    bus: HV
+    sk_mva: 250
+    sk_min_mva: 150
+    x_r: 10
+    z0_z1: null
+
+devices:
+  - kind: acb
+    id: Q1
+    branch: TX1
+    end: to
+    in_a: 1600
+    settings:
+      normal: {ir_a: 1400, tr_s: 12, isd_x: 4, tsd_s: 0.3}
+  - kind: mccb
+    id: Q2
+    branch: C1
+    end: from
+    in_a: 400
+    settings:
+      normal: {ir_a: 400, tr_s: 6, isd_x: 6, tsd_s: 0.1, ii_x: 10}
+
+modes:
+  - id: grid
+    sources: [GRID]
+    setting_group: normal
+
+assumptions:
+  - All parameters are example values for the hand calculation, not a real site.
