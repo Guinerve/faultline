@@ -443,6 +443,13 @@ class Study(_Model):
     fault_resistance_ohm_min: float = Field(0.0, ge=0)
     fault_types: list[Literal["3ph", "LL", "LG"]] = Field(default_factory=lambda: ["3ph", "LL", "LG"])
     selectivity_margin_s: float = Field(0.05, ge=0)
+    instantaneous_zone_s: float = Field(
+        0.1, ge=0,
+        description=(
+            "Below this time, time-current curves cannot prove or disprove selectivity "
+            "(energy let-through decides). Overlaps there are reported as 'unproven'."
+        ),
+    )
     survival_margin_s: float = Field(0.05, ge=0)
     max_clearing_time_s: float = Field(5.0, gt=0)
     min_current_a: float = Field(1.0, gt=0, description="Currents below this count as zero.")

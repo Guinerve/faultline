@@ -9,12 +9,20 @@ every fault type, the checker solves the fault and applies three rules:
     the downstream device must clear before the upstream device can trip:
     ``down.t_max + selectivity_margin_s <= up.t_min``. If the upstream device
     cannot trip at its current, the pair passes. If the downstream device might
-    never trip but the upstream one can, the pair fails.
+    never trip but the upstream one can, the pair fails. A pair is skipped when
+    opening either device leaves the source supplying the same load buses (for
+    example two breakers in series on a BESS feed). If the overlap lies where
+    the upstream device can trip faster than ``instantaneous_zone_s`` (0.1 s),
+    curves cannot decide; the failure has severity ``unproven`` and needs a
+    maker's selectivity table.
 
 ``sensitivity`` (min case only)
     On each path that carries current from a source to the fault, at least one
     device must clear within ``max_clearing_time_s`` (``t_max`` at the min-case
-    current). A fault whose total current is below ``min_current_a`` fails.
+    current), or the source itself must shut down within that time (an
+    inverter overload trip). In the second case the source-survival rule
+    reports the consequence. A fault whose total current is below
+    ``min_current_a`` fails.
 
 ``source_survival`` (both cases)
     An inverter with an overload trip curve must survive until the fault is
@@ -55,7 +63,9 @@ __all__ = [
     "passing_modes",
 ]
 
-SEVERITY_ORDER = {"supply lost": 0, "uncleared": 1, "non-selective": 2, "source lost": 3}
+SEVERITY_ORDER = {
+    "supply lost": 0, "uncleared": 1, "non-selective": 2, "source lost": 3, "unproven": 4,
+}
 
 
 def _num(x: float) -> float | None:
@@ -365,6 +375,7 @@ def check_network(
 def _check_fault(net, mode, case, res, paths, g, curve, add, margin, smargin, tmax_allowed,
                  min_a) -> int:
     intended = net.mode(mode).setting_group
+    inst_zone = net.study.instantaneous_zone_s
     checks = 0
 
     def witness(dev_id: str) -> DeviceWitness:
@@ -383,29 +394,42 @@ def _check_fault(net, mode, case, res, paths, g, curve, add, margin, smargin, tm
             requirement=requirement, shortfall_s=shortfall, message=message,
         )
 
+    def load_kept(src_bus: str, dev_id: str) -> frozenset[str]:
+        reach = _reachable(net, mode, src_bus, net.device(dev_id).branch)
+        return frozenset(b for b in reach if net.bus(b).has_load)
+
+    def sel_severity(wu: DeviceWitness) -> str:
+        return "unproven" if wu.t_min < inst_zone else "non-selective"
+
     # -- selectivity
     seen_pairs: set[tuple[str, str]] = set()
     for p in paths:
+        src_bus = net.source(p.source).bus
         for down, up in zip(p.devices, p.devices[1:]):
             if (down, up) in seen_pairs:
                 continue
             seen_pairs.add((down, up))
+            if load_kept(src_bus, down) == load_kept(src_bus, up):
+                continue
             checks += 1
             wd, wu = witness(down), witness(up)
             if not math.isfinite(wu.t_min):
                 continue
             if not math.isfinite(wd.t_max):
-                add(cx("selectivity", "non-selective", [wd, wu], None,
+                add(cx("selectivity", sel_severity(wu), [wd, wu], None,
                        f"{down}.t_max + {margin} s <= {up}.t_min",
                        math.inf,
                        f"{down} might not trip at {wd.current_a:.0f} A, but {up} can trip "
                        f"from {_fmt_t(wu.t_min)}"), g)
             elif wd.t_max + margin > wu.t_min:
                 short = wd.t_max + margin - wu.t_min
-                add(cx("selectivity", "non-selective", [wd, wu], None,
+                sev = sel_severity(wu)
+                note = (" Curves cannot decide below "
+                        f"{inst_zone} s; check a maker's selectivity table.") if sev == "unproven" else ""
+                add(cx("selectivity", sev, [wd, wu], None,
                        f"{down}.t_max + {margin} s <= {up}.t_min", short,
                        f"{down} clears by {_fmt_t(wd.t_max)} but {up} can trip from "
-                       f"{_fmt_t(wu.t_min)} (margin {margin} s)"), g)
+                       f"{_fmt_t(wu.t_min)} (margin {margin} s).{note}"), g)
 
     # -- sensitivity (min case)
     if case == "min":
@@ -415,8 +439,15 @@ def _check_fault(net, mode, case, res, paths, g, curve, add, margin, smargin, tm
                    f"fault current >= {min_a} A", math.inf,
                    f"{res.fault_type} fault current is {res.fault_current_a:.2f} A; no "
                    "overcurrent device can detect it (check the zero-sequence path)"), g)
+        reported_best: set[str] = set()
         for p in paths:
             checks += 1
+            src = net.source(p.source)
+            if isinstance(src, InverterSource) and src.overload_trip is not None:
+                sc = res.source_currents[p.source]
+                t_off = src.overload_trip.survival_time(sc.current.max_phase_a / sc.rated_a)
+                if t_off <= tmax_allowed:
+                    continue  # the inverter clears its own contribution by shutting down
             ws = [witness(d) for d in p.devices]
             if not ws:
                 add(cx("sensitivity", "uncleared", [], None,
@@ -424,7 +455,8 @@ def _check_fault(net, mode, case, res, paths, g, curve, add, margin, smargin, tm
                        f"no protective device between source {p.source} and the fault"), g)
                 continue
             best = min(ws, key=lambda w: w.t_max)
-            if best.t_max > tmax_allowed:
+            if best.t_max > tmax_allowed and best.id not in reported_best:
+                reported_best.add(best.id)
                 add(cx("sensitivity", "uncleared", ws, None,
                        f"min(t_max) <= {tmax_allowed} s on the path from {p.source}",
                        best.t_max - tmax_allowed,
