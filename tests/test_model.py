@@ -7,8 +7,11 @@ from faultline.model import OverloadCurve
 
 from .conftest import EXAMPLES, example_dict
 
+NETWORK_EXAMPLES = [p for p in sorted(EXAMPLES.glob("*.yaml"))
+                    if "kind: naval_scenario" not in p.read_text()]
 
-@pytest.mark.parametrize("path", sorted(EXAMPLES.glob("*.yaml")), ids=lambda p: p.stem)
+
+@pytest.mark.parametrize("path", NETWORK_EXAMPLES, ids=lambda p: p.stem)
 def test_examples_load_and_round_trip(path):
     net = load_network(path)
     again = network_from_dict(net.to_dict())

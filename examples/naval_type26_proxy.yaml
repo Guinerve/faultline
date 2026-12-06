@@ -1,0 +1,260 @@
+schema_version: "0.2"
+kind: naval_scenario
+name: type26-like-public-proxy
+description: >
+  A Type 26-like frigate plant built only from public figures and labelled
+  assumptions: one 36 MW MT30 gas turbine and four 3 MW diesel generators, a
+  zonal 6.6 kV AC distribution with a bus-tie and two dual-fed load centres,
+  a 50 to 100 kW-class laser with an energy magazine, and a 1000 V DC zone
+  for the laser.
+disclaimer: >
+  Public proxy only. This is not the Type 26 or the Hunter class. No
+  classified or program data is used. Every number is either a public proxy
+  (with its reference) or a labelled assumption. On the real Type 26 the MT30
+  drives the shafts mechanically (CODLOG). The "ifep_" line-ups add an
+  alternator on the MT30 as a hypothetical integrated-electric variant, so the
+  generator-loss check can show the Type 45 failure pattern. Results are a
+  screening study, not a class-society approval or a signed protection study.
+
+references:
+  RN2025: >
+    Royal Navy news, 18 Dec 2025, "Frigate fired up: HMS Glasgow switches mighty
+    engines on for first time": one Rolls-Royce MT30 (36 MW) and four MTU
+    diesel generators of up to 3 MW each; CODLOG; the diesel generators supply
+    all ship-service loads.
+  NL_DG: "Navy Lookout and Save the Royal Navy (secondary): the Type 26 diesel generators are MTU 20V 4000 M53B sets."
+  NL_T45: >
+    Navy Lookout, "The Power Improvement Project for the Royal Navy's Type 45
+    destroyers" (secondary): when a WR-21 gas turbine tripped, the load moved to
+    the two 2 MW diesel generators, which could then trip.
+  HOC2016: "House of Commons Defence Committee, 2016, Type 45 propulsion inquiry."
+  NL_LASER: "Navy Lookout (secondary): post-PIP Type 45 and the Type 26 have enough spare generation for at least a 50 kW-class laser such as DragonFire."
+  MILSTD300B: "MIL-STD-1399-300B, pulse definition and 30 %/s ramp limit, as quoted in the research notes."
+  ORITI2023: "Oriti et al., IEEE Open J. Ind. Appl. 4 (2023) 279-290, doi:10.1109/OJIA.2023.3307414 (CC BY)."
+  PMS320: "PMS 320 Naval Power Systems Technology Development Roadmap (DTIC 2018): first energy magazine aimed at a 450 VAC legacy interface."
+  SNA2020: "NAVSEA, Naval Power and Energy Systems Way Forward, SNA 2020: energy-magazine outputs 375, 650 and 1000 VDC."
+  DNV: "DNV Rules for Ships Pt.4 Ch.8 (unofficial mirror): selective short-circuit protection; DC busbars need downstream and upstream selectivity; converters must withstand a busbar short circuit."
+
+assumptions:
+  - Bus voltage 6.6 kV, 60 Hz, high-resistance earthed. Not from a public Type 26 source.
+  - Generator reactances, power factor 0.8, load-step acceptance and the load list are generic assumptions.
+  - Laser wall-plug efficiency 0.3 is an assumption. The research notes found no primary source for naval laser electrical input.
+  - MV relays are represented by Faultline's generic LSI trip unit (inverse-time L and definite-time S elements).
+  - Earth faults are not checked (high-resistance earthing; insulation monitoring assumed).
+
+plant:
+  frequency_hz: 60
+  study: {n_minus: [1, 2], step_window_s: 0.5, max_loading_pu: 1.0}
+  generators:
+    - {id: GTA, kind: gas_turbine, rating_kw: 36000, pf: 0.8, step_pu: 0.5,
+       basis: "public proxy: RN2025 (MT30 36 MW); alternator is hypothetical, step_pu assumption"}
+    - {id: DG1, kind: diesel, rating_kw: 3000, pf: 0.8, step_pu: 0.35,
+       basis: "public proxy: RN2025 (up to 3 MW), NL_DG; step_pu assumption"}
+    - {id: DG2, kind: diesel, rating_kw: 3000, pf: 0.8, step_pu: 0.35,
+       basis: "public proxy: RN2025 (up to 3 MW), NL_DG; step_pu assumption"}
+    - {id: DG3, kind: diesel, rating_kw: 3000, pf: 0.8, step_pu: 0.35,
+       basis: "public proxy: RN2025 (up to 3 MW), NL_DG; step_pu assumption"}
+    - {id: DG4, kind: diesel, rating_kw: 3000, pf: 0.8, step_pu: 0.35,
+       basis: "public proxy: RN2025 (up to 3 MW), NL_DG; step_pu assumption"}
+  loads:
+    - {id: steering_gear, priority: vital, kw: 300, basis: "assumption"}
+    - {id: fire_and_bilge, priority: vital, kw: 600, basis: "assumption"}
+    - {id: combat_system, priority: vital, kw: 1000, basis: "assumption: sensors, CMS, comms"}
+    - {id: combat_cooling, priority: vital, kw: 500, basis: "assumption: chilled water"}
+    - {id: machinery_aux, priority: vital, kw: 400, basis: "assumption"}
+    - {id: nav_and_emergency, priority: vital, kw: 200, basis: "assumption"}
+    - {id: propulsion_motors, priority: semi_vital, kw: 5000, min_kw: 1000, shed_time_s: 0.1,
+       basis: "assumption: two converter-fed cruise motors, limit to 1 MW for steerage way"}
+    - {id: laser, priority: semi_vital, kw: 400, shed_time_s: 0.05,
+       basis: "assumption: 100 kW-class laser at 0.3 wall-plug plus cooling, behind a magazine"}
+    - {id: aviation, priority: semi_vital, kw: 300, basis: "assumption"}
+    - {id: hvac_main, priority: semi_vital, kw: 700, basis: "assumption"}
+    - {id: hotel_services, priority: non_vital, kw: 500, basis: "assumption"}
+    - {id: hvac_accommodation, priority: non_vital, kw: 400, basis: "assumption"}
+    - {id: workshops, priority: non_vital, kw: 200, basis: "assumption"}
+  lineups:
+    - id: cruise_4dg
+      description: Electric cruise on all four diesel generators.
+      generators: [DG1, DG2, DG3, DG4]
+    - id: cruise_2dg_economy
+      description: Fuel-economy cruise on two diesel generators (the Type 45 trap).
+      generators: [DG1, DG2]
+      demand: {propulsion_motors: 1000, laser: 50, hvac_main: 500, hotel_services: 300,
+               hvac_accommodation: 300, workshops: 100}
+    - id: codlog_sprint_3dg
+      description: MT30 on the shafts (mechanical); three diesel generators carry ship service.
+      generators: [DG1, DG2, DG3]
+      demand: {propulsion_motors: 0}
+    - id: codlog_sprint_2dg
+      description: As above on two diesel generators.
+      generators: [DG1, DG2]
+      demand: {propulsion_motors: 0}
+    - id: ifep_gta_1dg
+      description: Hypothetical integrated-electric variant, gas turbine alternator plus one diesel.
+      generators: [GTA, DG1]
+      demand: {propulsion_motors: 24000}
+    - id: ifep_gta_2dg
+      description: As above with two diesels online.
+      generators: [GTA, DG1, DG3]
+      demand: {propulsion_motors: 24000}
+
+pulse:
+  supply_kva: 1000
+  supply_basis: "assumption: 450 V ship-service supply to the magazine (PMS320: 450 VAC interface)"
+  loads:
+    - id: laser_50kW_class
+      optical_kw: 50
+      wall_plug_efficiency: 0.3
+      standby_kw: 20
+      profile: {shots: 5, on_s: 5, off_s: 5, start_s: 2, tail_s: 10}
+      basis: "assumption: 50 kW class (NL_LASER), 5 shots of 5 s; duty cycle not public"
+    - id: laser_100kW_class
+      optical_kw: 100
+      wall_plug_efficiency: 0.3
+      standby_kw: 20
+      profile: {shots: 5, on_s: 5, off_s: 5, start_s: 2, tail_s: 10}
+      basis: "assumption: 100 kW class, 5 shots of 5 s; duty cycle not public"
+  magazine:
+    efficiency: 0.95
+    sc_usable_fraction: 0.75
+    battery_usable_fraction: 0.6
+    battery_c_rate_max: 10
+    margin: 0.1
+
+network:
+  schema_version: "0.2"
+  name: type26-like-zonal-6k6
+  description: Zonal 6.6 kV proxy. Port and starboard switchboards with a bus-tie; two load centres fed from both.
+  frequency_hz: 60
+  study:
+    fault_types: [3ph, LL]
+    selectivity_margin_s: 0.05
+  buses:
+    - {id: G_GTA, kv: 6.6, has_load: false, fault_study: false}
+    - {id: G_DG1, kv: 6.6, has_load: false, fault_study: false}
+    - {id: G_DG2, kv: 6.6, has_load: false, fault_study: false}
+    - {id: G_DG3, kv: 6.6, has_load: false, fault_study: false}
+    - {id: G_DG4, kv: 6.6, has_load: false, fault_study: false}
+    - {id: SWBD_P, kv: 6.6}
+    - {id: SWBD_S, kv: 6.6}
+    - {id: LC_FWD, kv: 6.6}
+    - {id: LC_AFT, kv: 6.6}
+  branches:
+    - {kind: switch, id: B_GTA, from: G_GTA, to: SWBD_P}
+    - {kind: switch, id: B_DG1, from: G_DG1, to: SWBD_P}
+    - {kind: switch, id: B_DG2, from: G_DG2, to: SWBD_P}
+    - {kind: switch, id: B_DG3, from: G_DG3, to: SWBD_S}
+    - {kind: switch, id: B_DG4, from: G_DG4, to: SWBD_S}
+    - {kind: cable, id: TIE, from: SWBD_P, to: SWBD_S, length_m: 30,
+       r1_ohm_per_km: 0.05, x1_ohm_per_km: 0.09, r0_ohm_per_km: 0.2, x0_ohm_per_km: 0.36}
+    - {kind: cable, id: F_P_FWD, from: SWBD_P, to: LC_FWD, length_m: 70,
+       r1_ohm_per_km: 0.10, x1_ohm_per_km: 0.10, r0_ohm_per_km: 0.4, x0_ohm_per_km: 0.4}
+    - {kind: cable, id: F_S_FWD, from: SWBD_S, to: LC_FWD, length_m: 75,
+       r1_ohm_per_km: 0.10, x1_ohm_per_km: 0.10, r0_ohm_per_km: 0.4, x0_ohm_per_km: 0.4}
+    - {kind: cable, id: F_P_AFT, from: SWBD_P, to: LC_AFT, length_m: 50,
+       r1_ohm_per_km: 0.10, x1_ohm_per_km: 0.10, r0_ohm_per_km: 0.4, x0_ohm_per_km: 0.4}
+    - {kind: cable, id: F_S_AFT, from: SWBD_S, to: LC_AFT, length_m: 55,
+       r1_ohm_per_km: 0.10, x1_ohm_per_km: 0.10, r0_ohm_per_km: 0.4, x0_ohm_per_km: 0.4}
+  sources:
+    - {kind: genset, id: GTA, bus: G_GTA, sn_kva: 45000, xd_pp: 0.18, x_r: 30, neutral_grounded: false}
+    - {kind: genset, id: DG1, bus: G_DG1, sn_kva: 3750, xd_pp: 0.15, x_r: 15, neutral_grounded: false}
+    - {kind: genset, id: DG2, bus: G_DG2, sn_kva: 3750, xd_pp: 0.15, x_r: 15, neutral_grounded: false}
+    - {kind: genset, id: DG3, bus: G_DG3, sn_kva: 3750, xd_pp: 0.15, x_r: 15, neutral_grounded: false}
+    - {kind: genset, id: DG4, bus: G_DG4, sn_kva: 3750, xd_pp: 0.15, x_r: 15, neutral_grounded: false}
+  devices:
+    # generator breakers: slowest stage
+    - {kind: acb, id: QG_GTA, branch: B_GTA, end: from, in_a: 4000,
+       settings: {normal: {ir_a: 4000, tr_s: 20, isd_x: 2, tsd_s: 0.9}}}
+    - {kind: acb, id: QG_DG1, branch: B_DG1, end: from, in_a: 400,
+       settings: {normal: {ir_a: 360, tr_s: 20, isd_x: 2.5, tsd_s: 0.9}}}
+    - {kind: acb, id: QG_DG2, branch: B_DG2, end: from, in_a: 400,
+       settings: {normal: {ir_a: 360, tr_s: 20, isd_x: 2.5, tsd_s: 0.9}}}
+    - {kind: acb, id: QG_DG3, branch: B_DG3, end: from, in_a: 400,
+       settings: {normal: {ir_a: 360, tr_s: 20, isd_x: 2.5, tsd_s: 0.9}}}
+    - {kind: acb, id: QG_DG4, branch: B_DG4, end: from, in_a: 400,
+       settings: {normal: {ir_a: 360, tr_s: 20, isd_x: 2.5, tsd_s: 0.9}}}
+    # bus-tie: selective towards the generator breakers (DNV)
+    - {kind: acb, id: QT, branch: TIE, end: from, in_a: 2000,
+       settings: {normal: {ir_a: 1000, tr_s: 20, isd_x: 1.0, tsd_s: 0.5}}}
+    # feeder breakers at the switchboards (non-directional)
+    - {kind: acb, id: QF_P_FWD, branch: F_P_FWD, end: from, in_a: 630,
+       settings: {normal: {ir_a: 400, tr_s: 10, isd_x: 2, tsd_s: 0.25}}}
+    - {kind: acb, id: QF_S_FWD, branch: F_S_FWD, end: from, in_a: 630,
+       settings: {normal: {ir_a: 400, tr_s: 10, isd_x: 2, tsd_s: 0.25}}}
+    - {kind: acb, id: QF_P_AFT, branch: F_P_AFT, end: from, in_a: 630,
+       settings: {normal: {ir_a: 400, tr_s: 10, isd_x: 2, tsd_s: 0.25}}}
+    - {kind: acb, id: QF_S_AFT, branch: F_S_AFT, end: from, in_a: 630,
+       settings: {normal: {ir_a: 400, tr_s: 10, isd_x: 2, tsd_s: 0.25}}}
+    # receiving-end breakers at the load centres: directional, looking back into the feeder,
+    # sensitive enough to see the backfeed through the load centre for a switchboard fault
+    - {kind: acb, id: QL_FWD_P, branch: F_P_FWD, end: to, in_a: 630, directional: forward,
+       settings: {normal: {ir_a: 200, tr_s: 10, isd_x: 1.0, tsd_s: 0.1}}}
+    - {kind: acb, id: QL_FWD_S, branch: F_S_FWD, end: to, in_a: 630, directional: forward,
+       settings: {normal: {ir_a: 200, tr_s: 10, isd_x: 1.0, tsd_s: 0.1}}}
+    - {kind: acb, id: QL_AFT_P, branch: F_P_AFT, end: to, in_a: 630, directional: forward,
+       settings: {normal: {ir_a: 200, tr_s: 10, isd_x: 1.0, tsd_s: 0.1}}}
+    - {kind: acb, id: QL_AFT_S, branch: F_S_AFT, end: to, in_a: 630, directional: forward,
+       settings: {normal: {ir_a: 200, tr_s: 10, isd_x: 1.0, tsd_s: 0.1}}}
+  modes:
+    - {id: cruise_4dg_ring, sources: [DG1, DG2, DG3, DG4], setting_group: normal,
+       description: "All ties and both feeds to each load centre closed (meshed)."}
+    - {id: cruise_4dg_split, sources: [DG1, DG2, DG3, DG4], open: [TIE, F_S_FWD, F_S_AFT],
+       setting_group: normal, description: "Tie open, load centres fed from port only (radial)."}
+    - {id: ifep_gta_2dg_ring, sources: [GTA, DG1, DG3], setting_group: normal,
+       description: "Hypothetical alternator variant, meshed."}
+
+dc:
+  name: laser-dc-zone-1kV
+  description: >
+    1000 V DC zone for the laser (SNA2020 lists 1000 VDC). An energy-magazine
+    front end (VSI, power-smoothing) and a storage converter (ESS, voltage
+    regulating) feed the main DC bus; the laser and an auxiliary board hang
+    off it. All values are assumptions.
+  assumptions:
+    - Bus capacitances, cable loop R and L, converter ratings and limits, SSCB and fuse settings are assumptions.
+    - High-resistance fault 0.5 ohm for the min case is an assumption.
+  buses:
+    - {id: VSI_T, v_nom: 1000, c_mf: 5, has_load: false, fault_study: false}
+    - {id: ESS_T, v_nom: 1000, c_mf: 0.5, has_load: false, fault_study: false}
+    - {id: DC_MAIN, v_nom: 1000, c_mf: 10}
+    - {id: DC_LASER, v_nom: 1000, c_mf: 2}
+    - {id: DC_AUX, v_nom: 1000, c_mf: 1}
+    - {id: DC_AUX2, v_nom: 1000, c_mf: 0.5}
+  branches:
+    - {id: L_VSI, from: VSI_T, to: DC_MAIN, length_m: 5, r_mohm_per_m: 0.15, l_uh_per_m: 0.5}
+    - {id: L_ESS, from: ESS_T, to: DC_MAIN, length_m: 5, r_mohm_per_m: 0.15, l_uh_per_m: 0.5}
+    - {id: L_LASER, from: DC_MAIN, to: DC_LASER, length_m: 40, r_mohm_per_m: 0.15, l_uh_per_m: 0.5}
+    - {id: L_AUX, from: DC_MAIN, to: DC_AUX, length_m: 30, r_mohm_per_m: 0.6, l_uh_per_m: 0.6}
+    - {id: L_AUX2, from: DC_AUX, to: DC_AUX2, length_m: 10, r_mohm_per_m: 2.0, l_uh_per_m: 0.7}
+  converters:
+    - {id: VSI, bus: VSI_T, role: smoothing, rated_a: 450, current_limit_pu: 1.1, tau_ms: 2,
+       smoothing_tau_s: 0.32, measure: [L_LASER], uv_block_pu: 0.5, uv_block_ms: 5,
+       basis: "assumption: grid-following front end, Oriti-style low-pass power reference"}
+    - {id: ESS, bus: ESS_T, role: voltage, rated_a: 500, current_limit_pu: 1.5, reverse_limit_pu: 1.0,
+       droop_ohm: 0.01, tau_ms: 0.2, uv_block_pu: 0.5, uv_block_ms: 5,
+       basis: "assumption: bidirectional storage converter regulating the bus"}
+  loads:
+    - {id: LASER, bus: DC_LASER, p_kw: 20, ramp_kw_per_ms: 100,
+       steps: [[1.0, 6.0, 333], [11.0, 16.0, 333], [21.0, 26.0, 333]],
+       basis: "assumption: 100 kW-class at 0.3 wall-plug; 3.3 ms soft start"}
+    - {id: AUX, bus: DC_AUX, p_kw: 40, basis: "assumption"}
+    - {id: AUX2, bus: DC_AUX2, p_kw: 20, basis: "assumption"}
+  devices:
+    - {kind: sscb, id: Q_VSI, branch: L_VSI, end: to, i_trip_a: 600, t_detect_us: 50,
+       directional: forward, basis: "assumption: trips for faults on the front-end side only"}
+    - {kind: sscb, id: Q_ESS, branch: L_ESS, end: to, i_trip_a: 600, t_detect_us: 1000,
+       basis: "assumption: 1 ms delay so feeder SSCBs clear first"}
+    - {kind: sscb, id: Q_LASER, branch: L_LASER, end: from, i_trip_a: 800, t_detect_us: 10,
+       didt_trip_a_per_us: 5, basis: "assumption"}
+    - {kind: sscb, id: Q_AUX, branch: L_AUX, end: from, i_trip_a: 400, t_detect_us: 10,
+       basis: "assumption"}
+    - {kind: fuse, id: F_AUX2, branch: L_AUX2, end: from, rating_a: 63, i2t_melt_a2s: 800,
+       i2t_clear_a2s: 2500, basis: "assumption: generic 63 A DC fuse I2t"}
+  modes:
+    - {id: normal, sources: [VSI, ESS]}
+  study:
+    dt_us: 2
+    t_end_ms: 25
+    max_clearing_ms: 20
+    coupling_fault_bus: DC_MAIN
+    smoothing_sweep_s: [0.0, 0.01, 0.05, 0.32, 1.0]

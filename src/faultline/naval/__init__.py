@@ -14,6 +14,7 @@ from .pulse import (
     magazine_response,
     size_magazine,
 )
+from .report import NavalReport, run_scenario
 from .scenario import NavalScenario, load_scenario, scenario_from_dict
 
 __all__ = [
@@ -22,12 +23,14 @@ __all__ = [
     "LineupResult",
     "LossCase",
     "MagazineResult",
+    "NavalReport",
     "NavalScenario",
     "check_adequacy",
     "check_compliance",
     "classify_pulses",
     "load_scenario",
     "magazine_response",
+    "run_scenario",
     "scenario_from_dict",
     "size_magazine",
 ]
