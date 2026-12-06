@@ -167,10 +167,23 @@ class _Inv:
     rated_a: float
     lim_pu: float
     yv: complex
-    y2: complex  # ieee2800 linear admittance (load convention)
-    sat: bool = False
-    i1: complex = 0j
-    i2: complex = 0j
+    rot2: complex  # e^{j angle} of the negative-sequence policy
+    s: float = 1.0  # current-limit scale factor in (0, 1]
+    k2: float = 0.0  # negative-sequence gain, pu current (rating) per pu voltage
+    i1: complex = 0j  # grid-following positive-sequence demand estimate (system pu)
+    hist: tuple[float, float] | None = None  # (log s, h) for the secant step
+    frame: complex = 1 + 0j  # rotation from the fault-bus frame to the inverter's own frame
+    pm: float = 0.0
+    a1: complex = 0j
+    a2: complex = 0j
+
+    @property
+    def sat(self) -> bool:
+        return self.s < 1.0 - 1e-9
+
+    def y2(self) -> complex:
+        """Negative-sequence admittance (load convention) before scaling."""
+        return -self.k2 * self.rated_pu * self.rot2
 
 
 def _phase_max(i1: complex, i2: complex) -> float:
@@ -284,10 +297,10 @@ class FaultSolver:
                 if abs(zv) == 0:
                     raise ModelError(f"inverter {s.id}: virtual impedance must be non-zero")
                 ns = s.negative_sequence
-                y2 = -ns.gain * rated_pu * cmath.exp(1j * math.radians(ns.angle_deg))
                 self.invs.append(_Inv(
                     src=s, i=i, control=s.control_in(mode), rated_pu=rated_pu, rated_a=rated_a,
-                    lim_pu=s.limit_pu(mode) * rated_pu, yv=1 / zv, y2=y2,
+                    lim_pu=s.limit_pu(mode) * rated_pu, yv=1 / zv,
+                    rot2=cmath.exp(1j * math.radians(ns.angle_deg)),
                 ))
         for g in network.grounding:
             if g.bus in energised:
@@ -332,26 +345,46 @@ class FaultSolver:
         return theta
 
     def _gfl_demand(self, inv: _Inv, v1: complex) -> complex:
+        """Grid-following current demand. The PLL holds the pre-fault angle (0 rad)."""
         s = inv.src
         lim = inv.lim_pu / inv.rated_pu
         iq = min(s.k_factor * max(0.0, 1.0 - abs(v1)), lim)
         ip = min(s.p_pre_pu, math.sqrt(max(0.0, lim * lim - iq * iq)))
-        ang = cmath.phase(v1) if abs(v1) > 1e-9 else 0.0
-        return complex(ip, -iq) * cmath.exp(1j * ang) * inv.rated_pu
+        return complex(ip, -iq) * inv.rated_pu
 
-    def _neg_demand(self, inv: _Inv, v2: complex, dem1: complex) -> complex:
-        ns = inv.src.negative_sequence
-        if ns.policy == "suppressed":
-            return 0j
-        rot = cmath.exp(1j * math.radians(ns.angle_deg))
-        if ns.policy == "ieee2800":
-            return ns.gain * inv.rated_pu * v2 * rot
-        if abs(v2) < 1e-9:
-            return 0j
-        return ns.ratio * abs(dem1) * cmath.exp(1j * cmath.phase(v2)) * rot
+    def _neg_on(self, inv: _Inv) -> bool:
+        return inv.src.negative_sequence.policy != "suppressed"
+
+    def _assemble(self, base: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        n = self.n
+        M = base.copy()
+        rhs = np.zeros(base.shape[0], complex)
+        Y1e, Y2e, J1e = self.Y1.copy(), self.Y2.copy(), self.J1.copy()
+        for inv in self.invs:
+            if inv.control == "grid_forming":
+                Y1e[inv.i, inv.i] += inv.s * inv.yv
+                J1e[inv.i] += inv.s * inv.yv * self.c
+            else:
+                J1e[inv.i] += inv.s * inv.i1
+            if self._neg_on(inv):
+                Y2e[inv.i, inv.i] += inv.s * inv.y2()
+        M[:n, :n] = Y1e
+        M[n:2 * n, n:2 * n] = Y2e
+        rhs[:n] = J1e
+        return M, rhs
 
     # ------------------------------------------------------------------ solve
     def solve(self, bus: str, fault_type: FaultType | str) -> FaultResult:
+        """Solve one fault and return currents at the fault, branches, devices and sources.
+
+        Each inverter is a Norton equivalent scaled by a limit factor ``s`` in
+        (0, 1]. A grid-forming unit is ``s * yv`` in parallel with ``s * yv * E``.
+        A grid-following unit injects ``s * I(|V1|)``. The negative-sequence
+        policy is an admittance ``s * y2`` (``ieee2800``: fixed gain; ``aemo``:
+        gain adjusted until ``|I2| = ratio * |I1|``). The iteration finds the
+        ``s`` at which the largest phase current equals the limit, which is the
+        same operating point as current-reference saturation.
+        """
         ft = FaultType(fault_type)
         if bus not in self.idx:
             raise ModelError(f"bus {bus!r} is not energised in mode {self.mode!r}")
@@ -378,32 +411,17 @@ class FaultSolver:
             base[r + 2, f], base[r + 2, n + f], base[r + 2, 2 * n + f] = 1, 1, 1
             base[r + 2, 3 * n] = -3 * zf
 
+        th0 = self.theta[bus]
         for inv in self.invs:
-            inv.sat, inv.i1, inv.i2 = False, 0j, 0j
-        alpha, prev_res = 0.5, math.inf
-        flips = {id(inv): 0 for inv in self.invs}
+            ns = inv.src.negative_sequence
+            inv.s, inv.hist = 1.0, None
+            inv.frame = cmath.exp(1j * (self.theta[self.buses[inv.i]] - th0))
+            inv.k2 = ns.gain if ns.policy == "ieee2800" else (2.0 if ns.policy == "aemo" else 0.0)
+            inv.i1 = self._gfl_demand(inv, complex(self.c)) if inv.control != "grid_forming" else 0j
+        alpha = 0.5
         x = None
-        actual: dict[int, tuple[complex, complex, float]] = {}
         for it in range(1, self.max_iter + 1):
-            M = base.copy()
-            rhs = np.zeros(N, complex)
-            Y1e, Y2e = self.Y1.copy(), self.Y2.copy()
-            J1e, J2e = self.J1.copy(), np.zeros(n, complex)
-            for inv in self.invs:
-                pol = inv.src.negative_sequence.policy
-                if inv.control == "grid_forming" and not inv.sat:
-                    Y1e[inv.i, inv.i] += inv.yv
-                    J1e[inv.i] += inv.yv * self.c
-                else:
-                    J1e[inv.i] += inv.i1
-                if pol == "ieee2800" and not inv.sat:
-                    Y2e[inv.i, inv.i] += inv.y2
-                elif pol != "suppressed":
-                    J2e[inv.i] += inv.i2
-            M[:n, :n] = Y1e
-            M[n:2 * n, n:2 * n] = Y2e
-            rhs[:n] = J1e
-            rhs[n:2 * n] = J2e
+            M, rhs = self._assemble(base)
             try:
                 x = np.linalg.solve(M, rhs)
             except np.linalg.LinAlgError as exc:  # pragma: no cover
@@ -411,52 +429,75 @@ class FaultSolver:
             if not self.invs:
                 break
             V1, V2 = x[:n], x[n:2 * n]
-            changed, res = False, 0.0
+            res = 0.0
             for inv in self.invs:
-                pol = inv.src.negative_sequence.policy
-                lin_pos = inv.control == "grid_forming" and not inv.sat
-                lin_neg = pol == "ieee2800" and not inv.sat
+                ns = inv.src.negative_sequence
                 v1, v2 = V1[inv.i], V2[inv.i]
-                a1 = inv.yv * (self.c - v1) if lin_pos else inv.i1
-                a2 = -inv.y2 * v2 if lin_neg else (0j if pol == "suppressed" else inv.i2)
                 if inv.control == "grid_forming":
                     d1 = inv.yv * (self.c - v1)
                 else:
                     d1 = self._gfl_demand(inv, v1)
-                d2 = self._neg_demand(inv, v2, d1)
-                pm = _phase_max(d1, d2)
-                s = 1.0 if pm <= inv.lim_pu else inv.lim_pu / pm
-                sat_new = pm > inv.lim_pu * (1 + 1e-9)
-                if flips[id(inv)] > 25:
-                    sat_new = True  # stop chattering at the limit; the limited state is exact there
-                t1, t2 = s * d1, s * d2
-                actual[id(inv)] = (a1, a2, pm)
-                if sat_new != inv.sat:
-                    inv.sat, inv.i1, inv.i2 = sat_new, t1, t2
-                    flips[id(inv)] += 1
-                    changed = True
+                    res = max(res, abs(d1 - inv.i1) / inv.rated_pu)
+                    inv.i1 = inv.i1 + alpha * (d1 - inv.i1)
+                    d1 = inv.i1
+                d2 = -inv.y2() * v2 if self._neg_on(inv) else 0j
+                inv.pm = _phase_max(d1 * inv.frame, d2 / inv.frame)
+                inv.a1, inv.a2 = inv.s * d1, inv.s * d2
+                if ns.policy == "aemo" and abs(v2) > 1e-9:
+                    k_t = min(ns.ratio * abs(d1) / (inv.rated_pu * abs(v2)), 1e3)
+                    res = max(res, abs(k_t - inv.k2) / max(1.0, inv.k2))
+                    inv.k2 = inv.k2 + alpha * (k_t - inv.k2)
+                # limit factor: find s with s * pm == limit, or s = 1 if pm <= limit
+                if inv.pm <= inv.lim_pu and inv.s >= 1.0:
+                    inv.hist = None
                     continue
-                res = max(res, max(abs(t1 - a1), abs(t2 - a2)) / inv.rated_pu)
-                if not lin_pos:
-                    inv.i1 = inv.i1 + alpha * (t1 - inv.i1)
-                if not lin_neg and pol != "suppressed":
-                    inv.i2 = inv.i2 + alpha * (t2 - inv.i2)
-            if not changed and res < self.tol:
+                if inv.pm <= 0:
+                    continue
+                h = math.log(inv.s * inv.pm / inv.lim_pu)
+                ls = math.log(inv.s)
+                res = max(res, abs(h))
+                step = None
+                if inv.hist is not None:
+                    ls0, h0 = inv.hist
+                    if abs(h - h0) > 1e-14 and (h - h0) * (ls - ls0) > 0:
+                        step = -h * (ls - ls0) / (h - h0)
+                if step is None:
+                    step = math.log(inv.lim_pu / inv.pm) - ls  # fixed-point step: s = lim / pm
+                step = max(-5.0, min(5.0, step))
+                inv.hist = (ls, h)
+                inv.s = min(1.0, math.exp(ls + step))
+            if res < self.tol:
                 break
-            if res > prev_res * 1.2 and alpha > 0.02:
-                alpha *= 0.5
-            prev_res = res if not changed else math.inf
         else:
             raise ConvergenceError(
                 f"inverter fixed point did not converge for {ft.value} fault at {bus} "
                 f"(mode {self.mode}, case {self.case.value}) after {self.max_iter} iterations"
             )
         assert x is not None
-        return self._result(bus, ft, x, actual, it)
+        prospective = self._prospective(base) if any(i.sat for i in self.invs) else {}
+        return self._result(bus, ft, x, prospective, it)
+
+    def _prospective(self, base: np.ndarray) -> dict[int, float]:
+        """Phase current each inverter would carry without its limit (all s = 1)."""
+        saved = [(inv.s, inv.i1) for inv in self.invs]
+        for inv in self.invs:
+            inv.s = 1.0
+        M, rhs = self._assemble(base)
+        x = np.linalg.solve(M, rhs)
+        n = self.n
+        out = {}
+        for inv in self.invs:
+            v1, v2 = x[inv.i], x[n + inv.i]
+            d1 = inv.yv * (self.c - v1) if inv.control == "grid_forming" else inv.i1
+            d2 = -inv.y2() * v2 if self._neg_on(inv) else 0j
+            out[id(inv)] = _phase_max(d1 * inv.frame, d2 / inv.frame)
+        for inv, (s, i1) in zip(self.invs, saved):
+            inv.s, inv.i1 = s, i1
+        return out
 
     # ----------------------------------------------------------------- output
     def _result(self, bus: str, ft: FaultType, x: np.ndarray,
-                actual: dict[int, tuple[complex, complex, float]], iterations: int) -> FaultResult:
+                prospective: dict[int, float], iterations: int) -> FaultResult:
         n = self.n
         V1, V2, V0 = x[:n], x[n:2 * n], x[2 * n:3 * n]
         th0 = self.theta[bus]
@@ -489,10 +530,10 @@ class FaultSolver:
             sources[sid] = SourceCurrent(sid, kind, cur)
         for inv in self.invs:
             b = self.buses[inv.i]
-            a1, a2, pm = actual.get(id(inv), (0j, 0j, 0.0))
             k = self.ibase[b]
+            pm = prospective.get(id(inv), inv.s * inv.pm)
             sources[inv.src.id] = SourceCurrent(
-                inv.src.id, "inverter", tc(b, 0j, a1, a2), control=inv.control,
+                inv.src.id, "inverter", tc(b, 0j, inv.a1, inv.a2), control=inv.control,
                 rated_a=inv.rated_a, limit_a=inv.lim_pu * k, demand_a=pm * k, saturated=inv.sat,
             )
         volts = {b: (abs(V1[k]), abs(V2[k]), abs(V0[k])) for b, k in self.idx.items()}
