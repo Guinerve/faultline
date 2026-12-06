@@ -91,8 +91,9 @@ def test_non_directional_ring_fails_known_fail():
     assert ("B", "QBC_C", "QCD_C") in pairs
     assert ("D", "QCD_C", "QBC_C") in pairs
     # fault at C: the 0.1 s unit at B on AB (meant for faults towards A) trips
-    # before the 0.5 s unit at B on BC. It can trip below 0.1 s, so 'unproven'.
-    assert ("C", "QBC_B", "QAB_B") in pairs
+    # before QBC_C, the fastest unit nearer the fault on that path (0.25 s).
+    # It can trip below 0.1 s, so 'unproven'.
+    assert ("C", "QBC_C", "QAB_B") in pairs
     assert {c.severity for c in sel} == {"non-selective", "unproven"}
 
 

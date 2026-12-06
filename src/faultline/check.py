@@ -79,6 +79,7 @@ device opens) is not modelled in either case.
 
 from __future__ import annotations
 
+import itertools
 import json
 import math
 from collections import deque
@@ -560,6 +561,22 @@ def check_network(
     )
 
 
+def _path_pairs(devices: list[str], t_max, radial: bool):
+    """(down, up) pairs to check on one path (devices ordered from the fault outward).
+
+    Radial: consecutive devices, as in v0.1. Meshed: each device against the
+    fastest sure-clearing device nearer the fault on the same path, because
+    in a mesh two consecutive devices need not be equivalent (one may carry
+    only a small share of the current that the other interrupts).
+    """
+    if radial:
+        yield from itertools.pairwise(devices)
+        return
+    for k in range(1, len(devices)):
+        down = min(devices[:k], key=lambda d: (t_max(d), devices.index(d)))
+        yield down, devices[k]
+
+
 def _fault_paths(net: Network, mode: str, res: FaultResult, min_a: float,
                  radial: bool) -> list[_Path]:
     paths = _source_paths(net, mode, res, min_a) if radial else _meshed_paths(net, mode, res, min_a)
@@ -621,9 +638,16 @@ def _check_fault(net, mode, case, res, paths, g, curve, add, margin, smargin, tm
 
     # -- selectivity
     seen_pairs: set[tuple[str, str]] = set()
+    wcache: dict[str, DeviceWitness] = {}
+
+    def t_max(dev_id: str) -> float:
+        if dev_id not in wcache:
+            wcache[dev_id] = witness(dev_id)
+        return wcache[dev_id].t_max
+
     for p in paths:
         src_bus = net.source(p.source).bus
-        for down, up in zip(p.devices, p.devices[1:]):
+        for down, up in _path_pairs(p.devices, t_max, radial):
             if (down, up) in seen_pairs:
                 continue
             seen_pairs.add((down, up))
@@ -800,9 +824,14 @@ def _check_between(net, mode, res_max, res_min, g, curve, add, margin, min_a, ra
     checks = 0
     seen: set[tuple[str, str]] = set()
     relevant = _pair_relevance(net, mode, res_max.bus, radial)
+    def t_max_at_max(dev_id: str) -> float:
+        cur = res_max.device_currents[dev_id]
+        iv = curve(dev_id, g).interval(cur.max_phase_a, cur.residual_a)
+        return _directional_interval(net, res_max, dev_id, iv).t_max
+
     for p in _fault_paths(net, mode, res_max, min_a, radial):
         src_bus = net.source(p.source).bus
-        for down, up in zip(p.devices, p.devices[1:]):
+        for down, up in _path_pairs(p.devices, t_max_at_max, radial):
             if (down, up) in seen:
                 continue
             seen.add((down, up))
