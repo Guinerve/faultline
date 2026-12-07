@@ -63,22 +63,28 @@ class Theme:
     neutral: str  # neutral data (other devices, bands)
     accent: str  # the repo accent (faultline: blue)
     accent_soft: str  # accent at low weight, for fills
-    fail: str  # Okabe-Ito vermillion
-    warn: str  # Okabe-Ito orange
-    ok: str  # Okabe-Ito bluish green
+    fail: str  # generic fail (Okabe-Ito vermillion)
+    warn: str  # generic warn (Okabe-Ito orange)
+    ok: str  # pass (Okabe-Ito bluish green)
     undecided: str  # grey for "curves cannot decide"
+    # one colour per failing rule (Okabe-Ito), so a key can tell the rules apart
+    survival: str
+    sensitivity: str
+    selectivity: str
     cell_text: str  # text on status-coloured cells (always dark)
 
 
 LIGHT = Theme(
     name="light", ink="#1F2328", muted="#59636E", faint="#D1D9E0", neutral="#8C959F",
     accent="#0072B2", accent_soft="#0072B2", fail="#D55E00", warn="#E69F00", ok="#009E73",
-    undecided="#B7BDC5", cell_text="#111111",
+    undecided="#B7BDC5", survival="#D55E00", sensitivity="#E69F00", selectivity="#F0E442",
+    cell_text="#111111",
 )
 DARK = Theme(
     name="dark", ink="#E6EDF3", muted="#9198A1", faint="#3D444D", neutral="#8C959F",
-    accent="#56B4E9", accent_soft="#56B4E9", fail="#E8743B", warn="#E69F00", ok="#2DB38A",
-    undecided="#8C959F", cell_text="#111111",
+    accent="#56B4E9", accent_soft="#56B4E9", fail="#D55E00", warn="#E69F00", ok="#009E73",
+    undecided="#8C959F", survival="#D55E00", sensitivity="#E69F00", selectivity="#F0E442",
+    cell_text="#111111",
 )
 
 
@@ -347,13 +353,13 @@ SEV_LABEL = {
 
 
 def sev_colour(sev: str | None, t: Theme) -> str:
+    """Cell colour by rule: each failing rule has its own Okabe-Ito colour."""
     if sev is None:
         return t.ok
-    if sev in ("supply lost", "uncleared"):
-        return t.fail
-    if sev in ("non-selective", "source lost"):
-        return t.warn
-    return t.undecided
+    return {
+        "supply lost": t.survival, "source lost": t.survival, "uncleared": t.sensitivity,
+        "non-selective": t.selectivity, "unproven": t.undecided,
+    }[sev]
 
 
 def matrix_cells(report, rows, buses):
@@ -418,9 +424,9 @@ def fig_verdicts(d: NararaData, mism_net, mism_report, t: Theme):
     axk = fig.add_subplot(gs[2])
     axk.axis("off")
     key = [
-        (t.fail, "survival", "a source quits before\nthe fault clears"),
-        (t.fail, "sensitivity", "no sure trip in 5 s\nat min-case current"),
-        (t.warn, "selectivity", "upstream may trip\nbefore downstream"),
+        (t.survival, "survival", "a source quits before\nthe fault clears"),
+        (t.sensitivity, "sensitivity", "no sure trip in 5 s\nat min-case current"),
+        (t.selectivity, "selectivity", "upstream may trip\nbefore downstream"),
         (t.undecided, "unproven", "overlap below 0.1 s;\nneeds a maker table"),
         (t.ok, "pass", "no failure in any\nfault type or case"),
     ]
@@ -477,8 +483,9 @@ def tolerance_examples(d: NararaData) -> list[PairExample]:
 def fig_tolerance(examples: list[PairExample], margin: float, t: Theme):
     fig, axes = plt.subplots(len(examples), 1, figsize=(WIDTH_IN, 5.4), sharex=True,
                              layout="constrained")
-    colour = {"selective": t.ok, "non-selective": t.warn, "unproven": t.undecided}
-    text_colour = {"selective": t.ok, "non-selective": t.warn, "unproven": t.muted}
+    colour = {"selective": t.ok, "non-selective": t.selectivity, "unproven": t.undecided}
+    # yellow text is unreadable on white, so the non-selective message uses ink
+    text_colour = {"selective": t.ok, "non-selective": t.ink, "unproven": t.muted}
     words = {
         "selective": "selective: the slowest MCB time plus the {m} s margin is below the "
                      "fastest fuse time",
@@ -491,7 +498,9 @@ def fig_tolerance(examples: list[PairExample], margin: float, t: Theme):
         dn_hi, up_lo = ex.down[2], ex.up[1]
         edge = dn_hi + margin
         if up_lo < edge:
-            ax.axvspan(up_lo, edge, color=colour[ex.verdict], alpha=0.30, lw=0)
+            # yellow needs more weight than the other status colours to show
+            ax.axvspan(up_lo, edge, color=colour[ex.verdict],
+                       alpha=0.55 if ex.verdict == "non-selective" else 0.30, lw=0)
         else:
             ax.axvspan(edge, up_lo, color=colour[ex.verdict], alpha=0.22, lw=0)
         ax.axvline(edge, color=t.muted, lw=0.8, ls=(0, (2, 2)))

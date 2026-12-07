@@ -2,10 +2,7 @@
 
 Checks low-voltage protection coordination in every operating mode of an inverter-dominated or islanded microgrid, and in ship power systems.
 
-[![CI](https://github.com/Guinerve/faultline/actions/workflows/ci.yml/badge.svg)](https://github.com/Guinerve/faultline/actions/workflows/ci.yml)
-[![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue.svg)](LICENSE)
-[![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](pyproject.toml)
-[![Status: research prototype](https://img.shields.io/badge/status-research%20prototype-lightgrey.svg)](#limits)
+[![CI](https://github.com/Guinerve/faultline/actions/workflows/ci.yml/badge.svg)](https://github.com/Guinerve/faultline/actions/workflows/ci.yml) [![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue.svg)](LICENSE) [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](pyproject.toml) [![Status: research prototype](https://img.shields.io/badge/status-research%20prototype-lightgrey.svg)](#limits)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/hero-island-race-dark.svg">

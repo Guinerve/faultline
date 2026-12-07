@@ -2220,7 +2220,7 @@ L 486.094992 234.36588
 L 486.094992 155.788962 
 L 397.578679 155.788962 
 z
-" clip-path="url(#pc683092b45)" style="fill: #e69f00; opacity: 0.3"/>
+" clip-path="url(#pc683092b45)" style="fill: #f0e442; opacity: 0.55"/>
    </g>
    <g id="line2d_116">
     <path d="M 486.094992 234.36588 
@@ -2545,7 +2545,7 @@ z
    </g>
    <g id="text_12">
     <!-- non-selective: the fuse may trip from 1.7 s, but the MCB may need up to 12.1 s -->
-    <g style="fill: #e69f00" transform="translate(62.32274 148.912237) scale(0.09 -0.09)">
+    <g style="fill: #1f2328" transform="translate(62.32274 148.912237) scale(0.09 -0.09)">
      <defs>
       <path id="DejaVuSans-10" d="M 313 2009 
 L 1997 2009 

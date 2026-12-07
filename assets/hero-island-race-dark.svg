@@ -2766,11 +2766,11 @@ z
    <g id="patch_5">
     <path d="M 221.329581 203.254991 
 Q 258.083609 189.421223 294.837638 175.587455 
-" style="fill: none; stroke: #e8743b; stroke-linecap: round"/>
+" style="fill: none; stroke: #d55e00; stroke-linecap: round"/>
    </g>
    <g id="text_17">
     <!-- supply lost -->
-    <g style="fill: #e8743b" transform="translate(66.003276 214.989307) scale(0.105 -0.105)">
+    <g style="fill: #d55e00" transform="translate(66.003276 214.989307) scale(0.105 -0.105)">
      <defs>
       <path id="DejaVuSans-Bold-53" d="M 1656 506 
 L 1656 -1331 
@@ -2829,7 +2829,7 @@ z
      <use xlink:href="#DejaVuSans-Bold-57" transform="translate(570.640625 0)"/>
     </g>
     <!-- BESS shuts down after 2 s. -->
-    <g style="fill: #e8743b" transform="translate(66.003276 227.592178) scale(0.105 -0.105)">
+    <g style="fill: #d55e00" transform="translate(66.003276 227.592178) scale(0.105 -0.105)">
      <defs>
       <path id="DejaVuSans-Bold-15" d="M 1844 884 
 L 3897 884 
@@ -2889,7 +2889,7 @@ z
      <use xlink:href="#DejaVuSans-Bold-11" transform="translate(1476.21875 0)"/>
     </g>
     <!-- F1 needs 13.2 to 19.8 s at 844 A. -->
-    <g style="fill: #e8743b" transform="translate(66.003276 240.195049) scale(0.105 -0.105)">
+    <g style="fill: #d55e00" transform="translate(66.003276 240.195049) scale(0.105 -0.105)">
      <defs>
       <path id="DejaVuSans-Bold-29" d="M 588 4666 
 L 3834 4666 
@@ -3527,7 +3527,7 @@ L 316.450654 197.242021
 L 316.450654 153.932889 
 L 294.837638 153.932889 
 z
-" clip-path="url(#p42caa23ac3)" style="fill: #e8743b; opacity: 0.6; stroke: #e8743b; stroke-width: 1.4; stroke-linejoin: miter"/>
+" clip-path="url(#p42caa23ac3)" style="fill: #d55e00; opacity: 0.6; stroke: #d55e00; stroke-width: 1.4; stroke-linejoin: miter"/>
    </g>
    <g id="line2d_78">
     <defs>

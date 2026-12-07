@@ -744,7 +744,7 @@ L 267.23232 113.93282
 L 267.23232 35.355902 
 L 246.814272 35.355902 
 z
-" clip-path="url(#pbba1b75fbd)" style="fill: #2db38a; opacity: 0.22"/>
+" clip-path="url(#pbba1b75fbd)" style="fill: #009e73; opacity: 0.22"/>
    </g>
    <g id="line2d_57">
     <path d="M 246.814272 113.93282 
@@ -1520,7 +1520,7 @@ z
    </g>
    <g id="text_6">
     <!-- selective: the slowest MCB time plus the 0.05 s margin is below the fastest fuse time -->
-    <g style="fill: #2db38a" transform="translate(62.32274 28.479178) scale(0.09 -0.09)">
+    <g style="fill: #009e73" transform="translate(62.32274 28.479178) scale(0.09 -0.09)">
      <defs>
       <path id="DejaVuSans-4f" d="M 603 4863 
 L 1178 4863 
@@ -2220,7 +2220,7 @@ L 486.094992 234.36588
 L 486.094992 155.788962 
 L 397.578679 155.788962 
 z
-" clip-path="url(#pc683092b45)" style="fill: #e69f00; opacity: 0.3"/>
+" clip-path="url(#pc683092b45)" style="fill: #f0e442; opacity: 0.55"/>
    </g>
    <g id="line2d_116">
     <path d="M 486.094992 234.36588 
@@ -2545,7 +2545,7 @@ z
    </g>
    <g id="text_12">
     <!-- non-selective: the fuse may trip from 1.7 s, but the MCB may need up to 12.1 s -->
-    <g style="fill: #e69f00" transform="translate(62.32274 148.912237) scale(0.09 -0.09)">
+    <g style="fill: #e6edf3" transform="translate(62.32274 148.912237) scale(0.09 -0.09)">
      <defs>
       <path id="DejaVuSans-10" d="M 313 2009 
 L 1997 2009 
