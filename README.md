@@ -37,7 +37,7 @@ Faultline also samples selectivity at currents between the min and max cases. If
   <img alt="Two verdict matrices. Narara-like microgrid: in island mode, survival failures at the three pillars NP01, NP_MID and NP_FAR, selectivity failures at house 1, sensitivity failures at house 2. Grid modes: sensitivity failures at the far end and unproven overlaps at house 1. Setting-group mismatch example: every cell passes except island mode with the grid group, which has 6 survival failures at SDB." src="assets/verdict-matrix-light.svg">
 </picture>
 
-*Top: the Narara-like microgrid has 78 counterexamples in 144 solved faults. Each cell shows the worst rule at that bus and the number of failures there. Bottom: the setting-group example passes in both modes with the intended groups. It fails only if the island group is not applied after islanding.*
+*Top: the Narara-like microgrid has 78 counterexamples in 144 solved faults: 40 failures, and 38 `unproven` overlaps that need a maker's table. Each cell shows the worst rule at that bus and the number of cases there. Bottom: the setting-group example passes in both modes with the intended groups. It fails only if the island group is not applied after islanding.*
 
 ## How it works
 
@@ -243,7 +243,7 @@ The naval layer is a screening tool: phasor AC, average-value DC, no EMT, public
 
 The closest prior art is **APV** (Automated Protection system Verification) by Mansour, Grillo, Ragaini and Rossi at Politecnico di Milano, with ABB. APV verifies LV selectivity exhaustively over single faults, with timed automata and the UPPAAL model checker. Its 2026 version (Electric Power Systems Research, doi:10.1016/j.epsr.2026.114469) covers multi-source ring networks and directional and zone selectivity. Faultline is not the first exhaustive selectivity checker.
 
-Its narrower claims are: current-limited inverter sources in the loop, a sweep over modes and setting groups including mismatched groups, tolerance bands as intervals, the source-overload race, and open code. These claims rest on APV's abstracts only, because the full text could not be read. See [docs/prior-art.md](docs/prior-art.md) for what was and was not confirmed.
+Its narrower claims are: current-limited inverter sources in the loop, a sweep over modes and setting groups including mismatched groups, tolerance bands as intervals, the source-overload race, and open code. The 2026 APV paper supports the inverter point: APV takes each source's short-circuit current from the user, and it leaves distributed generation, breaker failure and failure to trip out of scope. On modes, setting groups and tolerance bands the claim is weaker, because it rests on extracts of that paper that do not mention them. See [docs/prior-art.md](docs/prior-art.md) for what was and was not confirmed.
 
 Faultline also builds on Brown, CIGRE CSE No. 39 (2025), for the Narara case; AEMO, "Grid forming and grid following inverter fault current contribution" (2025), for inverter fault behaviour; IEEE PES-PSRC report 114 for setting-group failure modes; Oriti et al. (2023) for the energy-magazine control; and IEC 60909, IEC 60898-1, IEC 60269-1 and IEC 60947-2 for the calculation method and device classes.
 
@@ -257,7 +257,7 @@ Faultline also builds on Brown, CIGRE CSE No. 39 (2025), for the Narara case; AE
 
 ## Project family
 
-Faultline is the first of four related tools. The other three use Faultline's network format or its list of verified modes. They are private for now.
+Faultline is the first of four related tools. The other three use Faultline's network format or its list of verified modes.
 
 * [hushgrid](https://github.com/Guinerve/hushgrid): dispatches a PV, battery and diesel microgrid, and names the operating mode of each interval, so a dispatcher can be held to modes that Faultline has verified.
 * [boardcheck](https://github.com/Guinerve/boardcheck): makes draft design-verification records for LV switchboards, and turns a DXF single-line diagram into a Faultline network file.

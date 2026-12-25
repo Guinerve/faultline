@@ -280,7 +280,8 @@ def fig_hero(d: NararaData, t: Theme):
         f"F1 needs {fmt_s(t_fast)} to {fmt_s(t_slow)} s at {d.limit_a:.0f} A.",
         xy=(d.limit_a / 1.045, math.sqrt(t_off * t_fast)), xytext=(318, 0.6),
         color=t.fail, fontsize=BASE_PT, fontweight="bold", va="center", ha="left",
-        arrowprops={"arrowstyle": "-", "color": t.fail, "lw": 1.0, "shrinkB": 0},
+        arrowprops={"arrowstyle": "-", "color": t.fail, "lw": 1.0, "shrinkA": 2, "shrinkB": 0,
+                    "relpos": (0.3, 1.0)},
     )
     ax.annotate(
         f"island fault at any pillar: the BESS is held\nat its {d.limit_a:.0f} A limit "
@@ -384,7 +385,7 @@ def draw_matrix(ax, cells, rows_labels, buses, t: Theme, title: str):
         ax.add_patch(Rectangle((c + 0.04, y + 0.07), 0.92, 0.86, facecolor=sev_colour(sev, t),
                                edgecolor="none"))
         label = "pass" if sev is None else SEV_LABEL[sev]
-        sub = "" if sev is None else f"{n} fail" + ("s" if n != 1 else "")
+        sub = "" if sev is None else f"{n} case" + ("s" if n != 1 else "")
         ax.text(c + 0.5, y + 0.6 if sub else y + 0.5, label, ha="center", va="center",
                 color=t.cell_text, fontsize=BASE_PT - 2)
         if sub:
@@ -413,7 +414,7 @@ def fig_verdicts(d: NararaData, mism_net, mism_report, t: Theme):
     gs = fig.add_gridspec(3, 1, height_ratios=[3, 4, 1.25])
     ax1 = fig.add_subplot(gs[0])
     draw_matrix(ax1, cells, ["grid mode", "grid mode, BESS off", "island mode"], buses, t,
-                "Narara-like microgrid: worst rule and failure count per bus")
+                "Narara-like microgrid: worst rule and number of cases per bus")
     ax2 = fig.add_subplot(gs[1])
     labels = []
     for m, g in mrows:
@@ -428,7 +429,7 @@ def fig_verdicts(d: NararaData, mism_net, mism_report, t: Theme):
         (t.sensitivity, "sensitivity", "no sure trip in 5 s\nat min-case current"),
         (t.selectivity, "selectivity", "upstream may trip\nbefore downstream"),
         (t.undecided, "unproven", "overlap below 0.1 s;\nneeds a maker table"),
-        (t.ok, "pass", "no failure in any\nfault type or case"),
+        (t.ok, "pass", "nothing found in any\nfault type or case"),
     ]
     # drawn in figure coordinates so the key uses the full width
     tf = fig.transFigure
@@ -508,7 +509,9 @@ def fig_tolerance(examples: list[PairExample], margin: float, t: Theme):
             yy = 1 - k
             c = t.accent if k == 1 else t.neutral
             ax.plot([lo, hi], [yy, yy], color=c, lw=9, solid_capstyle="butt")
-            ax.text(hi * 1.2, yy, f"{dev}  {fmt_s(lo)} to {fmt_s(hi)} s", va="center",
+            # keep the label clear of the shaded gap and of the margin line
+            x_lab = max(hi * 1.2, max(up_lo, edge) * 1.12) if k == 1 else hi * 1.2
+            ax.text(x_lab, yy, f"{dev}  {fmt_s(lo)} to {fmt_s(hi)} s", va="center",
                     color=t.ink, fontsize=BASE_PT - 1.5)
         ax.set_ylim(-0.6, 1.6)
         ax.set_yticks([1, 0], ["upstream", "downstream"])
@@ -535,9 +538,9 @@ def fig_pipeline(d: NararaData, t: Theme):
     n_groups = max(1, len(net.setting_groups()))
     n_bus = sum(1 for b in net.buses if b.fault_study)
     n_ft = len(net.study.fault_types)
-    fig, ax = plt.subplots(figsize=(WIDTH_IN, 3.5), layout="constrained")
+    fig, ax = plt.subplots(figsize=(WIDTH_IN, 3.7), layout="constrained")
     ax.set_xlim(0, 3)
-    ax.set_ylim(0, 2)
+    ax.set_ylim(0.05, 2.14)
     ax.axis("off")
     boxes = [
         ("1  Network YAML", ("buses, cables, transformers,\nsources, devices, modes,\n"
@@ -582,7 +585,7 @@ def fig_pipeline(d: NararaData, t: Theme):
             p, q = (ax_, ay0), (bx, by0 + h)
         ax.add_patch(FancyArrowPatch(p, q, arrowstyle="-|>", mutation_scale=12, color=t.muted,
                                      lw=1.1, shrinkA=2, shrinkB=2))
-    ax.text(0, 1.995, "How Faultline checks a network (counts from the Narara-like example)",
+    ax.text(0.08, 2.13, "How Faultline checks a network (counts from the Narara-like example)",
             fontweight="bold", color=t.ink, fontsize=BASE_PT + 1, va="top")
     return fig
 
@@ -629,7 +632,7 @@ def fig_naval(nd, t: Theme):
             "5 s on, 5 s off", color=t.muted, fontsize=BASE_PT - 1.5, ha="center")
     i_lab = round(2.5 / nd["dt"])
     a1.annotate("generator side,\nwith magazine", xy=(2.5, resp.p_source[i_lab]),
-                xytext=(3.4, 150), color=t.accent, fontsize=BASE_PT - 1.5, fontweight="bold",
+                xytext=(3.05, 140), color=t.accent, fontsize=BASE_PT - 1.5, fontweight="bold",
                 arrowprops={"arrowstyle": "-", "color": t.accent, "lw": 0.8})
     a1.set_ylabel("Power (kW)")
     a1.set_ylim(0, load.electrical_kw * 1.2)

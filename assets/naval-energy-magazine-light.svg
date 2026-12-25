@@ -6835,13 +6835,13 @@ z
     </g>
    </g>
    <g id="patch_5">
-    <path d="M 128.45867 113.881193 
-Q 121.489488 112.704767 114.520306 111.528341 
+    <path d="M 120.772477 113.50773 
+Q 117.623302 112.622193 114.474127 111.736656 
 " style="fill: none; stroke: #0072b2; stroke-width: 0.8; stroke-linecap: round"/>
    </g>
    <g id="text_12">
     <!-- generator side, -->
-    <g style="fill: #0072b2" transform="translate(132.427694 118.074321) scale(0.09 -0.09)">
+    <g style="fill: #0072b2" transform="translate(124.697986 122.519854) scale(0.09 -0.09)">
      <defs>
       <path id="DejaVuSans-Bold-4a" d="M 2919 594 
 Q 2688 288 2409 144 
@@ -7114,7 +7114,7 @@ z
      <use xlink:href="#DejaVuSans-Bold-f" transform="translate(829.046875 0)"/>
     </g>
     <!-- with magazine -->
-    <g style="fill: #0072b2" transform="translate(132.427694 128.876782) scale(0.09 -0.09)">
+    <g style="fill: #0072b2" transform="translate(124.697986 133.322315) scale(0.09 -0.09)">
      <defs>
       <path id="DejaVuSans-Bold-5a" d="M 225 3500 
 L 1313 3500 

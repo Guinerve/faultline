@@ -947,7 +947,7 @@ z
    </g>
    <g id="text_4">
     <!-- MCB_H1  0.003 to 0.01 s -->
-    <g style="fill: #1f2328" transform="translate(174.292856 94.840642) scale(0.09 -0.09)">
+    <g style="fill: #1f2328" transform="translate(272.338921 94.840642) scale(0.09 -0.09)">
      <defs>
       <path id="DejaVuSans-30" d="M 628 4666 
 L 1569 4666 
@@ -3375,7 +3375,7 @@ z
    </g>
    <g id="text_23">
     <!-- MCB_H1  0.003 to 0.01 s -->
-    <g style="fill: #1f2328" transform="translate(174.292856 335.706762) scale(0.09 -0.09)">
+    <g style="fill: #1f2328" transform="translate(251.920873 335.706762) scale(0.09 -0.09)">
      <use xlink:href="#DejaVuSans-30"/>
      <use xlink:href="#DejaVuSans-26" transform="translate(86.28125 0)"/>
      <use xlink:href="#DejaVuSans-25" transform="translate(156.109375 0)"/>

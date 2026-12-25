@@ -22,17 +22,17 @@ APV ("Automated Protection system Verification") is a formal-verification tool f
 * Semantic Scholar search API: no results returned.
 * NLM dataset catalogue (the public APV dataset noted in the research): the catalogue's API returned a not-found page. The dataset was not reached.
 
-No full text was read. A person with a normal browser can probably open the EPSR 2026 paper, because it is open access.
+**Update, 25 December 2026.** A search service returned long extracts of the EPSR 2026 paper: most of the model, query, assumption, result and threats-to-validity sections. It cut some passages, so this is not a full read. The table marks what the extracts confirm. Absence from the extracts is weaker evidence than absence from the paper.
 
 ### The five questions
 
 | Question | Answer | Basis |
 |---|---|---|
-| What source model does APV use? Does it model inverters or current-limited sources? | The EPSR 2026 abstract says APV supports "multi-source (open or closed) ring networks" and adds "current estimation functions that enable formal verification of these ring networks". No abstract mentions inverters, converters, current limits or grid-forming or grid-following behaviour. | Multi-source: from abstract only. Inverter or current-limited model: unknown |
-| Does it enumerate operating modes or topologies? | It "exhaustively evaluate[s] all admissible single-fault scenarios within one automated verification workflow", and supports radial, open-ring and closed-ring topologies. Whether it enumerates operating modes (sources in or out, switch states) or setting groups inside one run is not stated. | Fault enumeration and topology classes: from abstract only. Mode or setting-group enumeration: unknown |
-| Does it handle tolerance bands? | No abstract mentions tolerances or bands. | Unknown |
-| Which device types does it cover? | Circuit breakers whose logic is "a combination of time and current thresholds" (2023 abstracts). The 2026 version adds directional (D), zone (Z) and directional-zone (DZ) selectivity, with new timed-automata models for each. Fuses and MCBs are not mentioned. | From abstract only. Fuses and MCBs: unknown |
-| What is its licence? | No public code repository was found. A GitHub search for "uppaal protection selectivity" returned 0 repositories. The EPSR 2026 article is CC BY-NC-ND. The licence of the tool and of the dataset is not known. | Article licence: confirmed from metadata. Tool and dataset licence: unknown |
+| What source model does APV use? Does it model inverters or current-limited sources? | APV does not calculate short-circuit currents. The user supplies each source's contribution for every fault location, and APV splits them over the lines. For closed rings it assumes equal, very low line resistances. "No motors or distributed generators are connected in the analyzed networks", and support for them is "left for future work". | Confirmed from EPSR 2026 extracts |
+| Does it enumerate operating modes or topologies? | It checks every single fault on one described network, which may be radial, open-ring or closed-ring. The extracts do not mention a sweep over operating modes or setting groups. A user could run APV once per mode. | Faults and topologies: confirmed. No mode or group sweep: not mentioned in the extracts |
+| Does it handle tolerance bands? | The model assumes "no measurement errors", and each breaker trips at one calculated time. The paper argues that order-of-magnitude currents are enough. The extracts do not mention tolerance bands on trip times. | Single trip time: confirmed. No bands: not mentioned in the extracts |
+| Which device types does it cover? | Circuit breakers with time-current, directional (D), zone (Z) and directional-zone (DZ) selectivity. Its queries check that the correct breaker opens first. Failure to trip is "outside the scope of the verification". The extracts do not mention fuses or MCBs. | Confirmed, except fuses and MCBs: not mentioned in the extracts |
+| What is its licence? | No public code repository was found. A GitHub search for "uppaal protection selectivity" returned 0 repositories. The article is CC BY-NC-ND. A sample input, its generated UPPAAL models and the output are on [Zenodo](https://zenodo.org/records/22251597). | Article licence: confirmed from metadata. Tool licence: unknown |
 
 Other facts from the abstracts: APV takes a JSON description of the network, generates timed-automata models and checks them with UPPAAL. Its validation covers "diverse network configurations", and the 2026 paper names shipboard networks as a target. One author (Ragaini) is from ABB.
 
@@ -56,9 +56,9 @@ No repository found describes a sweep over operating modes and setting groups, c
 
 ## Faultline's novelty claim
 
-Faultline cannot claim to be the first exhaustive selectivity checker. APV already verifies selectivity over all admissible single faults, on radial and multi-source ring networks, with time-current and D, Z and DZ schemes, using a model checker. In those respects APV is ahead: Faultline v0.1 checks radial modes only and has no directional or zone-selective logic.
+Faultline cannot claim to be the first exhaustive selectivity checker. APV already verifies selectivity over all admissible single faults, on radial and multi-source ring networks, with time-current and D, Z and DZ schemes, using a model checker. In those respects APV is ahead: Faultline has directional trip units and meshed modes since v0.2, but no zone-selective logic.
 
-Faultline's claim is narrower. Each point below is absent from APV's abstracts, and APV's full text is unread, so any point may fall when the full text is read:
+Faultline's claim is narrower. The EPSR 2026 extracts confirm that APV leaves out distributed generation and failure to trip, which supports points 1 and 4. They do not mention points 2 and 3, so either point may still fall when someone reads the whole paper:
 
 1. **Current-limited inverter sources in the loop.** Grid-forming and grid-following units are voltage-dependent current sources with per-mode limits, a negative-sequence policy (suppressed, IEEE 2800-style or AEMO-style), no zero sequence unless a grounding path exists, and an overload trip curve. A fixed-point solve finds their fault current.
 2. **Mode by setting-group sweep, including mismatched groups.** Every operating mode is checked with every setting group, so the report separates design failures from failures that occur only when a group change fails (the PES-PSRC report 114 failure mode).
@@ -70,4 +70,4 @@ Faultline's exhaustiveness is enumeration of a finite set: modes, groups, buses,
 
 ## Next step
 
-Read the EPSR 2026 full text (it is open access) and the APV dataset. Then update the "Basis" column above. If APV models inverter limits or operating modes, drop points 1 or 2 and say so in the README. A verdict-by-verdict comparison on APV's sample network would be a useful joint result.
+Read the passages that the extracts cut, then update the two "not mentioned" rows. A verdict-by-verdict comparison on APV's Zenodo sample network would be a useful joint result.
